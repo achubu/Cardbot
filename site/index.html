@@ -10,10 +10,10 @@
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif}
 main{max-width:680px;margin:auto;padding:24px 16px 56px}
-h1{font-size:1.05rem;margin:0}h2{font-size:1.05rem;margin:36px 0 4px}
+h1{font-size:1.05rem;margin:0}h2{font-size:1.25rem;margin:40px 0 4px}h3{font-size:1rem;margin:24px 0 0}a{color:inherit;padding:4px 0}p{margin:0}
 .mute{color:var(--mute);font-size:.875rem}
-#profit{font-size:3.25rem;font-weight:700;letter-spacing:-.03em;line-height:1.1;margin:28px 0 2px}
-#profit,dd,.amt{font-variant-numeric:tabular-nums}
+.profit{font-size:2.75rem;font-weight:700;letter-spacing:-.03em;line-height:1.1;margin:8px 0 2px}
+.profit,dd,.amt{font-variant-numeric:tabular-nums}
 .up{color:var(--up)}.down{color:var(--down)}
 dl{margin:24px 0 0;border-top:1px solid var(--line)}
 dl div{display:flex;justify-content:space-between;gap:16px;padding:10px 0;border-bottom:1px solid var(--line)}
@@ -30,10 +30,9 @@ li>div:first-child{min-width:0;overflow-wrap:anywhere}
 <div class="mute" id="when">Loading results</div>
 <div id="notice" role="status" hidden></div>
 <div id="body" hidden>
-<div id="profit"></div><div class="mute">Pretend profit on sold cards, after fees</div>
-<dl id="facts"></dl>
-<h2>Waiting to sell</h2><ul id="held"></ul>
-<h2>Sold</h2><ul id="sold"></ul>
+<div id="tests"></div>
+<h2>Market data</h2><dl id="facts"></dl>
+<h2>Tax records</h2><p class="mute">Pretend trades, not taxable. Real trades would use the same layout.</p><ul id="files"></ul>
 </div>
 </main>
 <script>
@@ -47,20 +46,26 @@ function row(name,sub,amt,amtSub,cls){
   const li=el('li'),a=el('div'),b=el('div',null,'amt');
   a.append(el('div',name),el('div',sub,'mute'));b.append(el('div',amt,cls),el('div',amtSub,'mute'));
   li.append(a,b);return li}
-function fill(id,rows,empty){$(id).replaceChildren(...(rows.length?rows:[el('li',empty,'mute')]))}
+const list=(rows,empty)=>{const u=el('ul');u.append(...(rows.length?rows:[el('li',empty,'mute')]));return u};
+const fact=(k,v)=>{const w=el('div');w.append(el('dt',k),el('dd',v));return w};
+const TITLES={low:'Low risk',high:'High risk'};
+function test(key,t,now){
+  const s=el('section'),held=t.cards.filter(c=>!c.sold),sold=t.cards.filter(c=>c.sold),dl=el('dl');
+  dl.append(fact('Pretend cash left',usd(t.cash)+' of '+usd(t.bankroll)),fact('Unsold cards, if sold at asking price',usd(t.paper,true)));
+  s.append(el('h2',TITLES[key]||key),el('div',usd(t.realized,true),'profit '+tone(t.realized)),
+    el('div','Pretend profit on sold cards, after fees','mute'),dl,el('h3','Waiting to sell'),
+    list(held.map(c=>row(c.name,'Held '+days(now-c.bought),'Ask '+usd(c.ask),'Cost '+usd(c.cost))),'No cards yet.'),el('h3','Sold'),
+    list(sold.map(c=>row(c.name,'Sold after '+days(c.sold-c.bought),usd(c.net-c.cost,true),'Cost '+usd(c.cost),tone(c.net-c.cost))),'Nothing sold yet.'));
+  return s}
 fetch('data.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{
-  const now=Date.now()/1000, held=d.cards.filter(c=>!c.sold), sold=d.cards.filter(c=>c.sold);
+  const now=Date.now()/1000;
   if(!d.last_scan){$('when').textContent='';return notice('No scan has finished yet. Open the Actions tab on GitHub and run "Paper bot".')}
   $('when').textContent='Last scan '+new Date(d.last_scan*1000).toLocaleString([],{dateStyle:'medium',timeStyle:'short'});
   if(now-d.last_scan>4*3600)notice('No new scan for over 4 hours. Check the Actions tab on GitHub for errors.');
-  $('profit').textContent=usd(d.realized,true);$('profit').className=tone(d.realized);
-  for(const [k,v] of [['Pretend cash left',usd(d.cash)+' of '+usd(d.bankroll)],
-    ['Unsold cards, if sold at asking price',usd(d.paper,true)],
-    ['Listings in last scan',d.listings.toLocaleString()],['Real sales on file',d.sales_seen.toLocaleString()],...(d.sales_left?[['Older sales still to load',d.sales_left.toLocaleString()]]:[])]){
-    const w=el('div');w.append(el('dt',k),el('dd',v));$('facts').append(w)}
-  const how=c=>c.basis==='sales'?'valued from sales':'valued from asking prices';
-  fill('held',held.map(c=>row(c.name,'Held '+days(now-c.bought)+', '+how(c),'Ask '+usd(c.ask),'Cost '+usd(c.cost))),'No cards yet.');
-  fill('sold',sold.map(c=>row(c.name,'Sold after '+days(c.sold-c.bought)+', '+how(c),usd(c.proceeds-c.cost,true),'Cost '+usd(c.cost),tone(c.proceeds-c.cost))),'Nothing sold yet.');
+  else if(d.sales_left)notice('Still loading past sales, '+d.sales_left.toLocaleString()+' records to go. Few cards will count as liquid until this finishes.');
+  $('tests').append(...Object.entries(d.tests).map(([k,t])=>test(k,t,now)));
+  $('facts').append(fact('Listings in last scan',d.listings.toLocaleString()),fact('Real sales on file',d.sales_seen.toLocaleString()));
+  $('files').append(...d.files.map(f=>{const li=el('li'),a=el('a',f);a.href=f;a.download=f;li.append(a);return li}));
   $('body').hidden=false;
 }).catch(()=>{$('when').textContent='';notice('Results could not be loaded. Reload the page in a minute.')});
 </script></body></html>

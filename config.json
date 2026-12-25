@@ -1,10 +1,17 @@
 {
-  "bankroll": 500.0,
-  "max_per_card": 50.0,
-  "max_spend_per_day": 150.0,
-  "max_loss": 100.0,
-  "min_price": 10.0,
-  "scan_max_price": 300.0,
   "seller_fee": 0.02,
-  "min_margin": 0.12
+  "low": {
+    "bankroll": 500,
+    "max_per_card": 50,
+    "max_loss": 50,
+    "min_sales": 6,
+    "min_margin": 0.08
+  },
+  "high": {
+    "bankroll": 500,
+    "max_per_card": 150,
+    "max_loss": 200,
+    "min_sales": 5,
+    "min_margin": 0.2
+  }
 }

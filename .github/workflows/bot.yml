@@ -44,6 +44,30 @@ jobs:
           git config user.email "paper-bot@users.noreply.github.com"
           commit=$(git commit-tree "$tree" -m "Save results")
           git push --force origin "$commit:refs/heads/bot-data"
+      - name: Save tax records
+        run: |
+          # Kept with full history, so no earlier version is ever lost.
+          code=0
+          git ls-remote --exit-code --heads origin tax-records > /dev/null || code=$?
+          parent=""
+          if [ "$code" = 0 ]; then
+            git fetch --depth=1 origin tax-records
+            parent=$(git rev-parse FETCH_HEAD)
+          elif [ "$code" != 2 ]; then
+            exit "$code"
+          fi
+          export GIT_INDEX_FILE=$(mktemp -u)
+          if [ -n "$parent" ]; then git read-tree "$parent"; fi
+          for f in site/*.csv; do
+            git update-index --add --cacheinfo "100644,$(git hash-object -w "$f"),$(basename "$f")"
+          done
+          tree=$(git write-tree)
+          if [ -n "$parent" ] && [ "$tree" = "$(git rev-parse "$parent^{tree}")" ]; then
+            echo "No changes"
+          else
+            commit=$(git commit-tree "$tree" ${parent:+-p "$parent"} -m "Update tax records")
+            git push origin "$commit:refs/heads/tax-records"
+          fi
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site

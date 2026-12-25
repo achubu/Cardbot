@@ -10,13 +10,24 @@ Watches Collector Crypt listings and records what it would buy and sell. It has 
 
 It then runs about once an hour. Results are kept on the `bot-data` branch; delete that branch to start over.
 
+## The two tests
+
+Both start with their own pretend $500 and buy only graded cards that sell often: several sales of the exact card and grade in 30 days, from at least 3 different copies, with one in the last week.
+
+- **Low risk:** steady prices, small buys, aims for the typical sale price.
+- **High risk:** prices that swing, bigger buys, aims for the high end of recent sales.
+
 ## Settings
 
-Edit `config.json`. `min_margin` of 0.12 means 12% profit after fees. `bot.py` lists every setting.
+Edit `config.json`. `min_margin` of 0.08 means 8% profit after fees. `bot.py` lists every setting.
+
+## Tax records
+
+`tax-<year>.csv` lists each sale and `unsold-cards.csv` lists what is still held. Dates use Eastern time. Copies with full history are on the `tax-records` branch. These are pretend trades, so do not file them.
 
 ## Limits
 
 - Prices come from real Collector Crypt sales on the public Solana ledger, including accepted offers. Sales on other sites are not included.
 - Several cards bought in one transaction are skipped, because their prices cannot be separated.
-- A pretend sale needs a real sale of a matching graded card at our price or more.
-- Never put a wallet key in this repository.
+- A pretend sale needs a real sale of a matching card at our price or more.
+- Never put a wallet key or recovery phrase in this repository.

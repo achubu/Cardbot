@@ -17,6 +17,8 @@ Needs Python 3.9 or later, nothing else.
 API reference: https://docs.collectorcrypt.com/marketplace/api
 """
 import argparse
+import csv
+import datetime
 import json
 import os
 import re
@@ -27,31 +29,59 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zoneinfo
 
 # ------------------------------------------------------------------ settings
 CONFIG = {
-    "bankroll": 500.0,          # pretend starting money, in USDC
-    "max_per_card": 50.0,       # most to pay for one card
-    "max_spend_per_day": 150.0,
-    "max_loss": 100.0,          # stop buying once down this much
     "min_price": 10.0,          # ignore cheaper listings
     "scan_max_price": 300.0,    # ignore dearer listings
-    "seller_fee": 0.02,         # confirm the current fee before trusting results
-    "min_margin": 0.12,         # required profit after fees, as share of cost
-    "undercut": 0.03,           # price this far below estimated value
-    "ask_haircut": 0.10,        # asking prices run high, so discount them
-    "min_sales": 3,             # sales needed to value a card from sales
-    "min_asks": 3,              # other listings needed to value it from asks
-    "sales_window_days": 60,
-    "drop_every_days": 7,       # cut an unsold card's price this often
-    "drop_pct": 0.05,
-    "price_floor": 0.80,        # never ask less than this share of cost
-    "sales_per_run": 400,       # ledger entries to read per scan
-    "scan_minutes": 30,
-    "request_gap": 1.0,         # seconds between requests
+    "seller_fee": 0.02,         # taken by the marketplace from each sale
+    "sales_window_days": 30,    # how far back to count sales
+    "sales_per_run": 600,       # ledger entries to read per scan
+    "scan_minutes": 60,
+    "request_gap": 0.4,         # seconds between requests to one site
+}
+# Two separate tests, each with its own pretend money. Both buy only liquid
+# cards: enough recent sales of the exact card and grade, of several copies.
+STRATEGIES = {
+    "low": {
+        "bankroll": 500.0,
+        "max_per_card": 50.0,       # most to pay for one card
+        "max_spend_per_day": 100.0,
+        "max_loss": 50.0,           # stop buying once down this much
+        "min_sales": 6,             # sales needed inside the window
+        "min_copies": 3,            # different copies among those sales
+        "max_days_since_sale": 7,
+        "min_spread": 0.0,          # how much sale prices vary (middle half,
+        "max_spread": 0.20,         #   as a share of the median)
+        "target_pct": 50,           # aim for this percentile of sale prices
+        "min_margin": 0.08,         # required profit after fees, share of cost
+        "undercut": 0.03,           # price this far below the target
+        "drop_every_days": 5,       # cut an unsold card's price this often
+        "drop_pct": 0.05,
+        "price_floor": 0.85,        # never ask less than this share of cost
+    },
+    "high": {
+        "bankroll": 500.0,
+        "max_per_card": 150.0,
+        "max_spend_per_day": 300.0,
+        "max_loss": 200.0,
+        "min_sales": 5,
+        "min_copies": 3,
+        "max_days_since_sale": 7,
+        "min_spread": 0.20,
+        "max_spread": 1.5,
+        "target_pct": 75,
+        "min_margin": 0.20,
+        "undercut": 0.0,
+        "drop_every_days": 10,
+        "drop_pct": 0.08,
+        "price_floor": 0.50,
+    },
 }
 BASE = "https://api.collectorcrypt.com"
 DAY = 86400
+TAX_ZONE = zoneinfo.ZoneInfo("America/New_York")
 
 # Every Collector Crypt sale pays its fee into this public USDC account, so the
 # account's history is a list of sales (plus a few withdrawals, which we skip).
@@ -69,9 +99,11 @@ CREATE TABLE IF NOT EXISTS trades(
   sig TEXT PRIMARY KEY, mint TEXT, key TEXT, price REAL, ts REAL,
   used INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS trades_key ON trades(key, ts);
-CREATE TABLE IF NOT EXISTS positions(
-  id INTEGER PRIMARY KEY, mint TEXT, key TEXT, name TEXT, basis TEXT,
-  cost REAL, bought REAL, ask REAL, ask_ts REAL, sold REAL, proceeds REAL);
+CREATE TABLE IF NOT EXISTS lots(
+  id INTEGER PRIMARY KEY, strategy TEXT, mint TEXT, key TEXT, name TEXT,
+  cost REAL, bought REAL, ask REAL, ask_ts REAL,
+  sold REAL, gross REAL, fee REAL, matched_sale TEXT);
+DROP TABLE IF EXISTS positions;
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 """
 
@@ -81,25 +113,32 @@ class ApiError(Exception):
 
 
 def load_config(path):
-    cfg = dict(CONFIG)
-    if os.path.exists(path):
-        try:
-            with open(path) as f:
-                changes = json.load(f)
-        except ValueError as e:
-            raise ApiError(f"config.json is not valid: {e}")
-        for k, v in changes.items():
-            if k not in cfg:
-                raise ApiError(f"Unknown setting in config.json: {k}")
+    cfg = {**CONFIG, "strategies": {k: dict(v) for k, v in STRATEGIES.items()}}
+    if not os.path.exists(path):
+        return cfg
+    try:
+        with open(path) as f:
+            changes = json.load(f)
+    except ValueError as e:
+        raise ApiError(f"config.json is not valid: {e}")
+
+    def apply(target, values, where):
+        for k, v in values.items():
+            if k not in target or k == "strategies":
+                raise ApiError(f"Unknown setting in config.json: {where}{k}")
             if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
-                raise ApiError(f"Setting {k} must be a number, 0 or more")
-            cfg[k] = v
+                raise ApiError(f"Setting {where}{k} must be a number, 0 or more")
+            target[k] = v
+
+    for name in STRATEGIES:
+        apply(cfg["strategies"][name], changes.pop(name, {}), name + ".")
+    apply(cfg, changes, "")
     return cfg
 
 
 class Api:
     def __init__(self, base, gap, ledger=LEDGER):
-        self.base, self.gap, self.last = base.rstrip("/"), gap, 0.0
+        self.base, self.gap, self.last = base.rstrip("/"), gap, {}
         self.ledger = ledger
 
     def get(self, path, params=None):
@@ -122,8 +161,9 @@ class Api:
             "User-Agent": "cc-paper-bot/1.0", "Accept": "application/json",
             "Content-Type": "application/json"})
         for attempt in range(5):
-            time.sleep(max(0.0, self.last + self.gap - time.time()))
-            self.last = time.time()
+            site = url.split("/")[2]
+            time.sleep(max(0.0, self.last.get(site, 0) + self.gap - time.time()))
+            self.last[site] = time.time()
             wait = min(60, 2 ** attempt)
             try:
                 with urllib.request.urlopen(req, timeout=30) as r:
@@ -234,16 +274,15 @@ class Bot:
     def q(self, sql, *args):
         return self.db.execute(sql, args).fetchall()
 
-    def totals(self):
-        fee = self.cfg["seller_fee"]
-        spent = self.q("SELECT COALESCE(SUM(cost),0) FROM positions")[0][0]
-        got = self.q("SELECT COALESCE(SUM(proceeds),0) FROM positions")[0][0]
-        held_cost, held_ask = self.q(
-            "SELECT COALESCE(SUM(cost),0), COALESCE(SUM(ask),0) "
-            "FROM positions WHERE sold IS NULL")[0]
-        return {"cash": self.cfg["bankroll"] - spent + got,
-                "realized": got - (spent - held_cost),
-                "paper": held_ask * (1 - fee) - held_cost}
+    def totals(self, name):
+        rows = self.q("SELECT cost,ask,sold,gross,fee FROM lots WHERE strategy=?", name)
+        net = sum(g - f for _, _, sold, g, f in rows if sold)
+        held = [(c, a) for c, a, sold, _, _ in rows if not sold]
+        keep = 1 - self.cfg["seller_fee"]
+        return {"cash": self.cfg["strategies"][name]["bankroll"]
+                - sum(x[0] for x in rows) + net,
+                "realized": net - sum(x[0] for x in rows if x[2]),
+                "paper": sum(a * keep - c for c, a in held)}
 
     # ------------------------------------------------------------- one cycle
     def cycle(self):
@@ -263,16 +302,19 @@ class Bot:
             sales = self.load_sales()
         except ApiError as e:
             self.log(f"  sales lookup stopped early, will resume next scan: {e}")
-        sold = self.paper_sell()
-        self.reprice()
-        bought = self.paper_buy(live)
         for k, v in (("last_scan", self.now()), ("listings", len(live))):
             self.db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (k, str(v)))
         self.db.commit()
-        t = self.totals()
         self.log(f"{time.strftime('%Y-%m-%d %H:%M')}  {len(live)} graded listings, "
-                 f"{sales} real sales loaded, bought {bought}, sold {sold}, "
-                 f"cash ${t['cash']:.2f}, realized ${t['realized']:+.2f}")
+                 f"{sales} real sales loaded")
+        for name, c in self.cfg["strategies"].items():
+            sold = self.paper_sell(name)
+            self.reprice(name, c)
+            bought = self.paper_buy(name, c, live)
+            self.db.commit()
+            t = self.totals(name)
+            self.log(f"  {name}: bought {bought}, sold {sold}, cash ${t['cash']:.2f}, "
+                     f"realized ${t['realized']:+.2f}")
 
     def find_sales(self):
         """Queue every new entry in the fee account's history."""
@@ -295,6 +337,7 @@ class Bot:
             before = page[-1]["signature"]
         # Saved only once the walk is complete, so a failure leaves no gap.
         self.db.executemany("INSERT OR IGNORE INTO ledger VALUES(?,?,?)", found)
+        self.db.execute("DELETE FROM ledger WHERE done=0 AND ts<?", (oldest,))
         self.db.commit()
 
     def load_sales(self):
@@ -330,74 +373,78 @@ class Bot:
                 return mint, key
         return None, None
 
-    def paper_sell(self):
+    def paper_sell(self, name):
         """We only count a sale when a matching card really sold, after we
-        'bought', at our asking price or more. Each real sale is used once."""
+        'bought', at our asking price or more. Each test uses a real sale once."""
         count = 0
-        for pid, key, mint, ask, since in self.q(
-                "SELECT id,key,mint,ask,ask_ts FROM positions "
-                "WHERE sold IS NULL ORDER BY ask"):
-            hit = self.q("SELECT sig FROM trades WHERE key=? AND mint<>? AND used=0 "
-                         "AND price>=? AND ts>? ORDER BY ts LIMIT 1",
-                         key, mint, ask, since)
+        for lot, key, mint, ask, since in self.q(
+                "SELECT id,key,mint,ask,ask_ts FROM lots "
+                "WHERE strategy=? AND sold IS NULL ORDER BY ask", name):
+            hit = self.q(
+                "SELECT sig,ts FROM trades WHERE key=? AND mint<>? AND price>=? "
+                "AND ts>? AND sig NOT IN (SELECT matched_sale FROM lots WHERE "
+                "strategy=? AND matched_sale IS NOT NULL) ORDER BY ts LIMIT 1",
+                key, mint, ask, since, name)
             if hit:
-                self.db.execute("UPDATE trades SET used=1 WHERE sig=?", hit[0])
-                self.db.execute("UPDATE positions SET sold=?,proceeds=? WHERE id=?",
-                                (self.now(), ask * (1 - self.cfg["seller_fee"]), pid))
+                self.db.execute(
+                    "UPDATE lots SET sold=?,gross=?,fee=?,matched_sale=? WHERE id=?",
+                    (hit[0][1], ask, round(ask * self.cfg["seller_fee"], 6),
+                     hit[0][0], lot))
                 count += 1
         return count
 
-    def reprice(self):
-        c = self.cfg
-        for pid, cost, ask in self.q(
-                "SELECT id,cost,ask FROM positions WHERE sold IS NULL AND ask_ts<=?",
-                self.now() - c["drop_every_days"] * DAY):
+    def reprice(self, name, c):
+        for lot, cost, ask in self.q(
+                "SELECT id,cost,ask FROM lots WHERE strategy=? AND sold IS NULL "
+                "AND ask_ts<=?", name, self.now() - c["drop_every_days"] * DAY):
             new = min(ask, max(ask * (1 - c["drop_pct"]), cost * c["price_floor"]))
-            self.db.execute("UPDATE positions SET ask=?,ask_ts=? WHERE id=?",
-                            (round(new, 2), self.now(), pid))
+            self.db.execute("UPDATE lots SET ask=?,ask_ts=? WHERE id=?",
+                            (round(new, 2), self.now(), lot))
 
-    def value(self, key, mint, asks):
-        """Estimated value and what it rests on, or (None, None)."""
-        c = self.cfg
-        others = sorted(p for m, p in asks.get(key, []) if m != mint)
-        sales = [r[0] for r in self.q(
-            "SELECT price FROM trades WHERE key=? AND mint<>? AND ts>?",
-            key, mint, self.now() - c["sales_window_days"] * DAY)]
-        if len(sales) >= c["min_sales"]:
-            value = statistics.median(sales)
-            return (min([value] + others[:1]), "sales")
-        if len(others) >= c["min_asks"]:
-            value = others[0] * (1 - c["ask_haircut"])
-            return (min([value] + sales), "asks")  # never above a real sale
-        return (None, None)
+    def value(self, key, mint, c):
+        """Target price for a liquid card, or None if it is not liquid enough."""
+        rows = self.q("SELECT price,mint,ts FROM trades WHERE key=? AND ts>?",
+                      key, self.now() - self.cfg["sales_window_days"] * DAY)
+        if (len(rows) < c["min_sales"] or
+                len({r[1] for r in rows}) < c["min_copies"] or
+                max(r[2] for r in rows) < self.now() - c["max_days_since_sale"] * DAY):
+            return None
+        prices = [r[0] for r in rows]
+        cuts = statistics.quantiles(prices, n=100, method="inclusive")
+        spread = (cuts[74] - cuts[24]) / cuts[49]
+        if not c["min_spread"] <= spread <= c["max_spread"]:
+            return None
+        return cuts[int(min(99, max(1, c["target_pct"]))) - 1]
 
-    def paper_buy(self, live):
-        c = self.cfg
-        asks = {}
-        for mint, (key, _, price) in live.items():
-            asks.setdefault(key, []).append((mint, price))
-        t = self.totals()
+    def paper_buy(self, name, c, live):
+        t = self.totals(name)
         if t["realized"] + min(0.0, t["paper"]) <= -c["max_loss"]:
-            self.log("  loss limit reached: not buying")
+            self.log(f"  {name}: loss limit reached, not buying")
             return 0
         cash = t["cash"]
-        today = self.q("SELECT COALESCE(SUM(cost),0) FROM positions WHERE bought>?",
-                       self.now() - DAY)[0][0]
-        owned = {r[0] for r in self.q("SELECT mint FROM positions")}
-        held = {r[0] for r in self.q("SELECT key FROM positions WHERE sold IS NULL")}
+        today = self.q("SELECT COALESCE(SUM(cost),0) FROM lots WHERE strategy=? "
+                       "AND bought>?", name, self.now() - DAY)[0][0]
+        owned = {r[0] for r in self.q("SELECT mint FROM lots WHERE strategy=?", name)}
+        held = {r[0] for r in self.q("SELECT key FROM lots WHERE strategy=? "
+                                     "AND sold IS NULL", name)}
+        asks = {}
+        for mint, (key, _, price) in live.items():
+            asks.setdefault(key, []).append((price, mint))
         deals = []
-        for mint, (key, name, price) in live.items():
+        for mint, (key, title, price) in live.items():
             if mint in owned or key in held or price > c["max_per_card"]:
                 continue
-            value, basis = self.value(key, mint, asks)
-            if value is None:
+            target = self.value(key, mint, c)
+            if target is None:
                 continue
-            ask = round(value * (1 - c["undercut"]), 2)
-            margin = (ask * (1 - c["seller_fee"]) - price) / price
+            others = [p for p, m in asks[key] if m != mint]
+            # A cheaper copy for sale would sell before ours.
+            ask = round(min([target] + others) * (1 - c["undercut"]), 2)
+            margin = (ask * (1 - self.cfg["seller_fee"]) - price) / price
             if margin >= c["min_margin"]:
-                deals.append((margin, mint, key, name, price, ask, basis))
+                deals.append((margin, mint, key, title, price, ask))
         count = 0
-        for margin, mint, key, name, price, ask, basis in sorted(deals, reverse=True):
+        for margin, mint, key, title, price, ask in sorted(deals, reverse=True):
             if key in held or price > cash or today + price > c["max_spend_per_day"]:
                 continue
             try:
@@ -408,50 +455,89 @@ class Bot:
             if not m or usdc_price(m.get("listing")) != price:
                 continue
             self.db.execute(
-                "INSERT INTO positions(mint,key,name,basis,cost,bought,ask,ask_ts) "
+                "INSERT INTO lots(strategy,mint,key,name,cost,bought,ask,ask_ts) "
                 "VALUES(?,?,?,?,?,?,?,?)",
-                (mint, key, name, basis, price, self.now(), ask, self.now()))
+                (name, mint, key, title, price, self.now(), ask, self.now()))
             self.db.commit()
             held.add(key)
             cash, today, count = cash - price, today + price, count + 1
-            self.log(f"  PAPER BUY ${price:.2f}, relist ${ask:.2f} "
-                     f"({margin:.0%} margin, from {basis}): {name}")
+            self.log(f"  {name}: PAPER BUY ${price:.2f}, relist ${ask:.2f} "
+                     f"({margin:.0%} margin): {title}")
         return count
 
+    # ----------------------------------------------------------- tax records
+    def tax_files(self, folder):
+        """One file of sales per tax year, plus every unsold card."""
+        def day(ts):
+            return datetime.datetime.fromtimestamp(ts, TAX_ZONE).date()
+
+        def long_term(a, b):  # held MORE than one year
+            try:
+                return b > a.replace(year=a.year + 1)
+            except ValueError:  # bought on 29 February
+                return b > datetime.date(a.year + 1, 2, 28)
+
+        head = ["status", "test", "description", "token_address", "units",
+                "date_acquired", "date_sold", "gross_proceeds_usd",
+                "marketplace_fee_usd", "network_fee_usd", "net_proceeds_usd",
+                "cost_basis_usd", "gain_or_loss_usd", "holding_period",
+                "currency", "usd_per_unit", "acquired_utc", "sold_utc",
+                "buy_transaction", "sell_transaction"]
+        years = {day(self.now()).year: []}
+        unsold = []
+        for (test, mint, title, cost, bought, sold, gross, fee) in self.q(
+                "SELECT strategy,mint,name,cost,bought,sold,gross,fee "
+                "FROM lots ORDER BY COALESCE(sold,bought)"):
+            iso = [datetime.datetime.fromtimestamp(x, datetime.timezone.utc)
+                   .strftime("%Y-%m-%dT%H:%M:%SZ") if x else "" for x in (bought, sold)]
+            a, b = day(bought), day(sold) if sold else None
+            net = gross - fee if sold else None
+            row = ["PAPER TEST - NOT A REAL SALE", test, title, mint, 1, a, b or "",
+                   f"{gross:.2f}" if sold else "", f"{fee:.2f}" if sold else "",
+                   "0.00", f"{net:.2f}" if sold else "", f"{cost:.2f}",
+                   f"{net - cost:.2f}" if sold else "",
+                   ("long" if long_term(a, b) else "short") if sold else "",
+                   "USDC", "1.00", *iso, "", ""]
+            (years.setdefault(b.year, []) if sold else unsold).append(row)
+        names = []
+        for name, rows in [(f"tax-{y}.csv", r) for y, r in sorted(years.items())] + [
+                ("unsold-cards.csv", unsold)]:
+            with open(os.path.join(folder, name), "w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(head)
+                w.writerows(rows)
+            names.append(name)
+        return names
+
+    # ---------------------------------------------------------------- report
     def export(self, path):
         meta = dict(self.q("SELECT k,v FROM meta"))
-        cards = [dict(zip(("name", "basis", "cost", "bought", "ask", "sold",
-                           "proceeds"), row)) for row in self.q(
-            "SELECT name,basis,cost,bought,ask,sold,proceeds FROM positions "
-            "ORDER BY COALESCE(sold,bought) DESC")]
+        tests = {}
+        for name, c in self.cfg["strategies"].items():
+            cards = [dict(zip(("name", "cost", "bought", "ask", "sold", "net"), r))
+                     for r in self.q(
+                "SELECT name,cost,bought,ask,sold,gross-fee FROM lots "
+                "WHERE strategy=? ORDER BY COALESCE(sold,bought) DESC", name)]
+            tests[name] = {"bankroll": c["bankroll"], "cards": cards, **self.totals(name)}
         data = {"last_scan": float(meta.get("last_scan", 0)),
                 "listings": int(meta.get("listings", 0)),
                 "sales_seen": self.q("SELECT COUNT(*) FROM trades")[0][0],
                 "sales_left": self.q("SELECT COUNT(*) FROM ledger WHERE done=0")[0][0],
-                "bankroll": self.cfg["bankroll"], "cards": cards, **self.totals()}
+                "files": self.tax_files(os.path.dirname(path)), "tests": tests}
         with open(path, "w") as f:
             json.dump(data, f)
 
-    # ---------------------------------------------------------------- report
     def report(self):
-        t = self.totals()
-        print(f"Cash              ${t['cash']:.2f} of ${self.cfg['bankroll']:.2f}")
-        print(f"Profit on sales   ${t['realized']:+.2f}")
-        print(f"Unsold, if sold at the asking price  ${t['paper']:+.2f}")
-        print(f"Real sales seen   {self.q('SELECT COUNT(*) FROM trades')[0][0]}")
-        for basis in ("sales", "asks"):
-            n, sold, profit, days = self.q(
-                "SELECT COUNT(*), COUNT(sold), COALESCE(SUM(proceeds-cost),0),"
-                "AVG(sold-bought) FROM positions WHERE basis=?", basis)[0]
-            print(f"\nValued from {basis}: bought {n}, sold {sold}, profit ${profit:+.2f}"
-                  + (f", average {days / DAY:.1f} days to sell" if sold else ""))
-        held = self.q("SELECT name,cost,ask,bought FROM positions "
-                      "WHERE sold IS NULL ORDER BY bought")
-        if held:
-            print("\nUnsold cards")
-        for name, cost, ask, bought in held:
-            print(f"  cost ${cost:.2f}  ask ${ask:.2f}  "
-                  f"{(self.now() - bought) / DAY:.0f} days  {name}")
+        print(f"Real sales on file {self.q('SELECT COUNT(*) FROM trades')[0][0]}")
+        for name, c in self.cfg["strategies"].items():
+            t = self.totals(name)
+            print(f"\n{name} risk: cash ${t['cash']:.2f} of ${c['bankroll']:.2f}, "
+                  f"profit on sales ${t['realized']:+.2f}, "
+                  f"unsold at asking price ${t['paper']:+.2f}")
+            for title, cost, ask, sold in self.q(
+                    "SELECT name,cost,ask,sold FROM lots WHERE strategy=?", name):
+                print(f"  {'sold' if sold else 'held'}  cost ${cost:.2f}  "
+                      f"ask ${ask:.2f}  {title}")
 
 
 def main():
