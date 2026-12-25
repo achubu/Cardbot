@@ -16,6 +16,7 @@ Edit `config.json`. `min_margin` of 0.12 means 12% profit after fees. `bot.py` l
 
 ## Limits
 
-- A card that disappears and changes owner counts as sold at its last asking price. The real price may have been lower.
+- Prices come from real Collector Crypt sales on the public Solana ledger, including accepted offers. Sales on other sites are not included.
+- Several cards bought in one transaction are skipped, because their prices cannot be separated.
 - A pretend sale needs a real sale of a matching graded card at our price or more.
 - Never put a wallet key in this repository.

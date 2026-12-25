@@ -56,7 +56,7 @@ fetch('data.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw 0;return r.json()}
   $('profit').textContent=usd(d.realized,true);$('profit').className=tone(d.realized);
   for(const [k,v] of [['Pretend cash left',usd(d.cash)+' of '+usd(d.bankroll)],
     ['Unsold cards, if sold at asking price',usd(d.paper,true)],
-    ['Listings in last scan',d.listings.toLocaleString()],['Real sales seen',d.sales_seen.toLocaleString()]]){
+    ['Listings in last scan',d.listings.toLocaleString()],['Real sales on file',d.sales_seen.toLocaleString()],...(d.sales_left?[['Older sales still to load',d.sales_left.toLocaleString()]]:[])]){
     const w=el('div');w.append(el('dt',k),el('dd',v));$('facts').append(w)}
   const how=c=>c.basis==='sales'?'valued from sales':'valued from asking prices';
   fill('held',held.map(c=>row(c.name,'Held '+days(now-c.bought)+', '+how(c),'Ask '+usd(c.ask),'Cost '+usd(c.cost))),'No cards yet.');

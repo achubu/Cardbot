@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Paper-trading bot for the Collector Crypt marketplace.
 
-It reads live listings and records what it WOULD buy and sell.
+It reads live listings, and real sales from the public Solana ledger, then
+records what it WOULD buy and sell.
 It has no wallet, no keys and no code that can place an order.
 
   python3 bot.py check     test the connection
@@ -45,19 +46,29 @@ CONFIG = {
     "drop_every_days": 7,       # cut an unsold card's price this often
     "drop_pct": 0.05,
     "price_floor": 0.80,        # never ask less than this share of cost
+    "sales_per_run": 400,       # ledger entries to read per scan
     "scan_minutes": 30,
     "request_gap": 1.0,         # seconds between requests
 }
 BASE = "https://api.collectorcrypt.com"
 DAY = 86400
 
+# Every Collector Crypt sale pays its fee into this public USDC account, so the
+# account's history is a list of sales (plus a few withdrawals, which we skip).
+LEDGER = "https://api.mainnet-beta.solana.com"
+FEE_ACCOUNT = "8YgmKPVmnnf4emLHVTbbyJKDXBLHWnf6NoajF6ELQRZK"
+PROGRAM = "CcmRKTuZCGJBWQwMHvDYApBRvSZNHqGJXkznqpDTSQUr"
+USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS listings(
-  mint TEXT PRIMARY KEY, key TEXT, name TEXT, price REAL, owner TEXT,
-  last_scan INTEGER, state TEXT, checks INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS sales(
-  id INTEGER PRIMARY KEY, mint TEXT, key TEXT, price REAL, ts REAL,
+DROP TABLE IF EXISTS listings;
+DROP TABLE IF EXISTS sales;
+CREATE TABLE IF NOT EXISTS cards(mint TEXT PRIMARY KEY, key TEXT);
+CREATE TABLE IF NOT EXISTS ledger(sig TEXT PRIMARY KEY, ts REAL, done INTEGER);
+CREATE TABLE IF NOT EXISTS trades(
+  sig TEXT PRIMARY KEY, mint TEXT, key TEXT, price REAL, ts REAL,
   used INTEGER DEFAULT 0);
+CREATE INDEX IF NOT EXISTS trades_key ON trades(key, ts);
 CREATE TABLE IF NOT EXISTS positions(
   id INTEGER PRIMARY KEY, mint TEXT, key TEXT, name TEXT, basis TEXT,
   cost REAL, bought REAL, ask REAL, ask_ts REAL, sold REAL, proceeds REAL);
@@ -87,15 +98,29 @@ def load_config(path):
 
 
 class Api:
-    def __init__(self, base, gap):
+    def __init__(self, base, gap, ledger=LEDGER):
         self.base, self.gap, self.last = base.rstrip("/"), gap, 0.0
+        self.ledger = ledger
 
     def get(self, path, params=None):
         url = self.base + path
         if params:
             url += "?" + urllib.parse.urlencode(params)
-        req = urllib.request.Request(url, headers={
-            "User-Agent": "cc-paper-bot/1.0", "Accept": "application/json"})
+        return self.send(url, path)
+
+    def rpc(self, method, params):
+        """One call to the public Solana ledger."""
+        body = json.dumps({"jsonrpc": "2.0", "id": 1,
+                           "method": method, "params": params}).encode()
+        out = self.send(self.ledger, method, body)
+        if not isinstance(out, dict) or "result" not in out:
+            raise ApiError(f"{method}: {str((out or {}).get('error'))[:200]}")
+        return out["result"]
+
+    def send(self, url, path, body=None):
+        req = urllib.request.Request(url, data=body, headers={
+            "User-Agent": "cc-paper-bot/1.0", "Accept": "application/json",
+            "Content-Type": "application/json"})
         for attempt in range(5):
             time.sleep(max(0.0, self.last + self.gap - time.time()))
             self.last = time.time()
@@ -113,7 +138,7 @@ class Api:
                     try:
                         wait = min(300, float(json.loads(body)["retryAfter"]))
                     except (ValueError, KeyError, TypeError):
-                        wait = 30
+                        wait = 5 * (attempt + 1)
                 error = f"HTTP {e.code}"
             except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
                 error = str(e)
@@ -140,6 +165,9 @@ class Api:
             seen.add(cursor)
             params["cursor"] = cursor
 
+    def card(self, mint):
+        return self.get(f"/cards/publicNft/{urllib.parse.quote(mint)}")
+
     def market(self, mint):
         return self.get(f"/cards/publicNft/{urllib.parse.quote(mint)}/market")
 
@@ -155,6 +183,36 @@ def usdc_price(listing):
     except (KeyError, TypeError, ValueError):
         return None
     return price if price > 0 else None
+
+
+def read_sale(tx):
+    """(price, possible card addresses) for one marketplace sale, else None."""
+    meta = tx.get("meta") or {}
+    names = [l.split("Instruction: ")[1] for l in meta.get("logMessages") or []
+             if "Instruction: " in l]
+    sales = [n for n in names
+             if re.match(r"(Buy|AcceptOfferFor)[A-Z]", n) and "Swap" not in n]
+    calls = list(tx["transaction"]["message"]["instructions"])
+    for inner in meta.get("innerInstructions") or []:
+        calls += inner["instructions"]
+    calls = [c for c in calls if c.get("programId") == PROGRAM]
+    if len(sales) != 1 or len(calls) != 1:
+        return None  # not a sale, or several at once and the prices are mixed
+    change, tokens = {}, []
+    for sign, side in ((-1, "preTokenBalances"), (1, "postTokenBalances")):
+        for b in meta.get(side) or []:
+            if b["mint"] == USDC:
+                owner = b.get("owner")
+                change[owner] = (change.get(owner, 0)
+                                 + sign * int(b["uiTokenAmount"]["amount"]))
+            elif b["mint"] not in tokens:
+                tokens.append(b["mint"])
+    paid = -min(change.values(), default=0) / 1e6
+    if paid <= 0:
+        return None
+    # The card is a token, or one of the first accounts the sale refers to.
+    return paid, tokens + [a for a in calls[0].get("accounts", [])[5:8]
+                           if a not in tokens and a != USDC]
 
 
 def card_key(row):
@@ -190,24 +248,21 @@ class Bot:
     # ------------------------------------------------------------- one cycle
     def cycle(self):
         rows = self.api.listings(self.cfg)
-        scan = 1 + self.q("SELECT COALESCE(MAX(last_scan),0) FROM listings")[0][0]
         live = {}
         for row in rows:
             mint, key = row.get("nftAddress"), card_key(row)
             price = usdc_price(row.get("listing"))
             if not (mint and key and price):
                 continue
-            owner = (row.get("owner") or {}).get("id") or row["listing"].get("sellerId")
             live[mint] = (key, row["itemName"], price)
-            self.db.execute(
-                "INSERT INTO listings VALUES(?,?,?,?,?,?,'live',0) "
-                "ON CONFLICT(mint) DO UPDATE SET key=excluded.key,"
-                "name=excluded.name,price=excluded.price,owner=excluded.owner,"
-                "last_scan=excluded.last_scan,state='live',checks=0",
-                (mint, key, row["itemName"], price,
-                 None if owner is None else str(owner), scan))
+            self.db.execute("INSERT OR REPLACE INTO cards VALUES(?,?)", (mint, key))
         self.db.commit()
-        sales = self.find_sales(scan)
+        sales = 0
+        try:
+            self.find_sales()
+            sales = self.load_sales()
+        except ApiError as e:
+            self.log(f"  sales lookup stopped early, will resume next scan: {e}")
         sold = self.paper_sell()
         self.reprice()
         bought = self.paper_buy(live)
@@ -216,35 +271,64 @@ class Bot:
         self.db.commit()
         t = self.totals()
         self.log(f"{time.strftime('%Y-%m-%d %H:%M')}  {len(live)} graded listings, "
-                 f"{sales} new sales seen, bought {bought}, sold {sold}, "
+                 f"{sales} real sales loaded, bought {bought}, sold {sold}, "
                  f"cash ${t['cash']:.2f}, realized ${t['realized']:+.2f}")
 
-    def find_sales(self, scan):
-        """A listing that vanished AND changed owner is counted as a sale at
-        its last asking price. Accepted lower offers look the same."""
-        count = 0
-        gone = self.q("SELECT mint,key,price,owner,checks FROM listings "
-                      "WHERE state='live' AND last_scan<? LIMIT 200", scan)
-        for mint, key, price, owner, checks in gone:
-            try:
-                m = self.api.market(mint)
-            except ApiError as e:
-                self.log(f"  could not check a card: {e}")
+    def find_sales(self):
+        """Queue every new entry in the fee account's history."""
+        oldest = self.now() - self.cfg["sales_window_days"] * DAY
+        found, before = [], None
+        while True:
+            opts = {"limit": 1000}
+            if before:
+                opts["before"] = before
+            page = self.api.rpc("getSignaturesForAddress", [FEE_ACCOUNT, opts])
+            known = False
+            for e in page:
+                if ((e.get("blockTime") or 0) < oldest or
+                        self.q("SELECT 1 FROM ledger WHERE sig=?", e["signature"])):
+                    known = True
+                    break
+                found.append((e["signature"], e["blockTime"], 1 if e.get("err") else 0))
+            if known or len(page) < 1000:
                 break
-            state = "closed"
-            if m is not None:
-                new = m.get("ownerId") or (m.get("owner") or {}).get("id")
-                if owner and new and str(new) != owner:
+            before = page[-1]["signature"]
+        # Saved only once the walk is complete, so a failure leaves no gap.
+        self.db.executemany("INSERT OR IGNORE INTO ledger VALUES(?,?,?)", found)
+        self.db.commit()
+
+    def load_sales(self):
+        """Read queued entries, newest first. Returns how many were sales."""
+        count = 0
+        for sig, ts in self.q("SELECT sig,ts FROM ledger WHERE done=0 "
+                              "ORDER BY ts DESC LIMIT ?", int(self.cfg["sales_per_run"])):
+            tx = self.api.rpc("getTransaction", [sig, {
+                "encoding": "jsonParsed", "commitment": "confirmed",
+                "maxSupportedTransactionVersion": 1}])
+            sale = read_sale(tx) if tx else None
+            if sale:
+                mint, key = self.identify(sale[1])
+                if key:
                     self.db.execute(
-                        "INSERT INTO sales(mint,key,price,ts) VALUES(?,?,?,?)",
-                        (mint, key, price, self.now()))
+                        "INSERT OR IGNORE INTO trades(sig,mint,key,price,ts) "
+                        "VALUES(?,?,?,?,?)", (sig, mint, key, sale[0], ts))
                     count += 1
-                elif not m.get("listing") and checks < 2:
-                    state = "live"  # ownership can lag, so look again next scan
-            self.db.execute("UPDATE listings SET state=?,checks=checks+1 WHERE mint=?",
-                            (state, mint))
+            self.db.execute("UPDATE ledger SET done=1 WHERE sig=?", (sig,))
             self.db.commit()
         return count
+
+    def identify(self, mints):
+        for mint in mints:
+            hit = self.q("SELECT key FROM cards WHERE mint=?", mint)
+            if hit:
+                return mint, hit[0][0]
+        for mint in mints:
+            row = self.api.card(mint)
+            if row and row.get("itemName"):
+                key = card_key(row)
+                self.db.execute("INSERT OR REPLACE INTO cards VALUES(?,?)", (mint, key))
+                return mint, key
+        return None, None
 
     def paper_sell(self):
         """We only count a sale when a matching card really sold, after we
@@ -253,11 +337,11 @@ class Bot:
         for pid, key, mint, ask, since in self.q(
                 "SELECT id,key,mint,ask,ask_ts FROM positions "
                 "WHERE sold IS NULL ORDER BY ask"):
-            hit = self.q("SELECT id FROM sales WHERE key=? AND mint<>? AND used=0 "
+            hit = self.q("SELECT sig FROM trades WHERE key=? AND mint<>? AND used=0 "
                          "AND price>=? AND ts>? ORDER BY ts LIMIT 1",
                          key, mint, ask, since)
             if hit:
-                self.db.execute("UPDATE sales SET used=1 WHERE id=?", hit[0])
+                self.db.execute("UPDATE trades SET used=1 WHERE sig=?", hit[0])
                 self.db.execute("UPDATE positions SET sold=?,proceeds=? WHERE id=?",
                                 (self.now(), ask * (1 - self.cfg["seller_fee"]), pid))
                 count += 1
@@ -277,13 +361,14 @@ class Bot:
         c = self.cfg
         others = sorted(p for m, p in asks.get(key, []) if m != mint)
         sales = [r[0] for r in self.q(
-            "SELECT price FROM sales WHERE key=? AND mint<>? AND ts>?",
+            "SELECT price FROM trades WHERE key=? AND mint<>? AND ts>?",
             key, mint, self.now() - c["sales_window_days"] * DAY)]
         if len(sales) >= c["min_sales"]:
             value = statistics.median(sales)
             return (min([value] + others[:1]), "sales")
         if len(others) >= c["min_asks"]:
-            return (others[0] * (1 - c["ask_haircut"]), "asks")
+            value = others[0] * (1 - c["ask_haircut"])
+            return (min([value] + sales), "asks")  # never above a real sale
         return (None, None)
 
     def paper_buy(self, live):
@@ -341,7 +426,8 @@ class Bot:
             "ORDER BY COALESCE(sold,bought) DESC")]
         data = {"last_scan": float(meta.get("last_scan", 0)),
                 "listings": int(meta.get("listings", 0)),
-                "sales_seen": self.q("SELECT COUNT(*) FROM sales")[0][0],
+                "sales_seen": self.q("SELECT COUNT(*) FROM trades")[0][0],
+                "sales_left": self.q("SELECT COUNT(*) FROM ledger WHERE done=0")[0][0],
                 "bankroll": self.cfg["bankroll"], "cards": cards, **self.totals()}
         with open(path, "w") as f:
             json.dump(data, f)
@@ -352,7 +438,7 @@ class Bot:
         print(f"Cash              ${t['cash']:.2f} of ${self.cfg['bankroll']:.2f}")
         print(f"Profit on sales   ${t['realized']:+.2f}")
         print(f"Unsold, if sold at the asking price  ${t['paper']:+.2f}")
-        print(f"Real sales seen   {self.q('SELECT COUNT(*) FROM sales')[0][0]}")
+        print(f"Real sales seen   {self.q('SELECT COUNT(*) FROM trades')[0][0]}")
         for basis in ("sales", "asks"):
             n, sold, profit, days = self.q(
                 "SELECT COUNT(*), COUNT(sold), COALESCE(SUM(proceeds-cost),0),"
