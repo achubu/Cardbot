@@ -1,0 +1,10 @@
+{
+  "bankroll": 500.0,
+  "max_per_card": 50.0,
+  "max_spend_per_day": 150.0,
+  "max_loss": 100.0,
+  "min_price": 10.0,
+  "scan_max_price": 300.0,
+  "seller_fee": 0.02,
+  "min_margin": 0.12
+}

@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Card bot paper trades</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f5f1;--fg:#18211c;--mute:#5b675f;--line:#cfd6cf;--up:#17693f;--down:#a8322a;--warn:#fbe6b0;--wfg:#463300}
+@media(prefers-color-scheme:dark){:root{--bg:#141a17;--fg:#e9eeea;--mute:#9caaa1;--line:#334039;--up:#6fd09b;--down:#f2938b;--warn:#4a3a10;--wfg:#ffe9b0}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif}
+main{max-width:680px;margin:auto;padding:24px 16px 56px}
+h1{font-size:1.05rem;margin:0}h2{font-size:1.05rem;margin:36px 0 4px}
+.mute{color:var(--mute);font-size:.875rem}
+#profit{font-size:3.25rem;font-weight:700;letter-spacing:-.03em;line-height:1.1;margin:28px 0 2px}
+#profit,dd,.amt{font-variant-numeric:tabular-nums}
+.up{color:var(--up)}.down{color:var(--down)}
+dl{margin:24px 0 0;border-top:1px solid var(--line)}
+dl div{display:flex;justify-content:space-between;gap:16px;padding:10px 0;border-bottom:1px solid var(--line)}
+dt{color:var(--mute)}dd{margin:0;font-weight:600;text-align:right}
+ul{list-style:none;margin:0;padding:0}
+li{display:flex;justify-content:space-between;gap:16px;padding:12px 0;border-bottom:1px solid var(--line)}
+li>div:first-child{min-width:0;overflow-wrap:anywhere}
+.amt{text-align:right;white-space:nowrap;font-weight:600}
+#notice{background:var(--warn);color:var(--wfg);padding:12px;border-radius:6px;margin-top:16px}
+</style>
+</head>
+<body><main>
+<h1>Card bot: paper trades</h1>
+<div class="mute" id="when">Loading results</div>
+<div id="notice" role="status" hidden></div>
+<div id="body" hidden>
+<div id="profit"></div><div class="mute">Pretend profit on sold cards, after fees</div>
+<dl id="facts"></dl>
+<h2>Waiting to sell</h2><ul id="held"></ul>
+<h2>Sold</h2><ul id="sold"></ul>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id), DAY=86400;
+const usd=(n,sign)=>(n<0?'-':sign&&n>0?'+':'')+'$'+Math.abs(n).toFixed(2);
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
+const tone=n=>n>0?'up':n<0?'down':'';
+const days=s=>{const d=Math.floor(s/DAY);return d<1?'under a day':d+(d===1?' day':' days')};
+const notice=t=>{$('notice').textContent=t;$('notice').hidden=false};
+function row(name,sub,amt,amtSub,cls){
+  const li=el('li'),a=el('div'),b=el('div',null,'amt');
+  a.append(el('div',name),el('div',sub,'mute'));b.append(el('div',amt,cls),el('div',amtSub,'mute'));
+  li.append(a,b);return li}
+function fill(id,rows,empty){$(id).replaceChildren(...(rows.length?rows:[el('li',empty,'mute')]))}
+fetch('data.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{
+  const now=Date.now()/1000, held=d.cards.filter(c=>!c.sold), sold=d.cards.filter(c=>c.sold);
+  if(!d.last_scan){$('when').textContent='';return notice('No scan has finished yet. Open the Actions tab on GitHub and run "Paper bot".')}
+  $('when').textContent='Last scan '+new Date(d.last_scan*1000).toLocaleString([],{dateStyle:'medium',timeStyle:'short'});
+  if(now-d.last_scan>4*3600)notice('No new scan for over 4 hours. Check the Actions tab on GitHub for errors.');
+  $('profit').textContent=usd(d.realized,true);$('profit').className=tone(d.realized);
+  for(const [k,v] of [['Pretend cash left',usd(d.cash)+' of '+usd(d.bankroll)],
+    ['Unsold cards, if sold at asking price',usd(d.paper,true)],
+    ['Listings in last scan',d.listings.toLocaleString()],['Real sales seen',d.sales_seen.toLocaleString()]]){
+    const w=el('div');w.append(el('dt',k),el('dd',v));$('facts').append(w)}
+  const how=c=>c.basis==='sales'?'valued from sales':'valued from asking prices';
+  fill('held',held.map(c=>row(c.name,'Held '+days(now-c.bought)+', '+how(c),'Ask '+usd(c.ask),'Cost '+usd(c.cost))),'No cards yet.');
+  fill('sold',sold.map(c=>row(c.name,'Sold after '+days(c.sold-c.bought)+', '+how(c),usd(c.proceeds-c.cost,true),'Cost '+usd(c.cost),tone(c.proceeds-c.cost))),'Nothing sold yet.');
+  $('body').hidden=false;
+}).catch(()=>{$('when').textContent='';notice('Results could not be loaded. Reload the page in a minute.')});
+</script></body></html>
