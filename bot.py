@@ -38,6 +38,10 @@ CONFIG = {
     "seller_fee": 0.02,         # taken by the marketplace from each sale
     "sales_window_days": 30,    # how far back to count sales
     "sales_per_run": 600,       # ledger entries to read per scan
+    "ebay_days": 30,            # eBay sales must be this recent
+    "min_ebay_sales": 3,        # matching eBay sales needed before any buy
+    "ebay_cache_hours": 48,     # reuse an eBay lookup for this long
+    "ebay_per_month": 95,       # the free CompsAPI plan allows 100
     "scan_minutes": 60,
     "request_gap": 0.4,         # seconds between requests to one site
 }
@@ -87,6 +91,7 @@ TAX_ZONE = zoneinfo.ZoneInfo("America/New_York")
 # account's history is a list of sales (plus a few withdrawals, which we skip).
 LEDGER = "https://api.mainnet-beta.solana.com"
 FEE_ACCOUNT = "8YgmKPVmnnf4emLHVTbbyJKDXBLHWnf6NoajF6ELQRZK"
+EBAY = "https://api.compsapi.com/v1/comps"  # sold eBay listings; needs a free key
 PROGRAM = "CcmRKTuZCGJBWQwMHvDYApBRvSZNHqGJXkznqpDTSQUr"
 USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 
@@ -104,6 +109,10 @@ CREATE TABLE IF NOT EXISTS lots(
   cost REAL, bought REAL, ask REAL, ask_ts REAL,
   sold REAL, gross REAL, fee REAL, matched_sale TEXT);
 DROP TABLE IF EXISTS positions;
+CREATE TABLE IF NOT EXISTS variants(mint TEXT PRIMARY KEY, variant TEXT);
+CREATE TABLE IF NOT EXISTS ebay(
+  id TEXT PRIMARY KEY, ts REAL, n INTEGER, median REAL, targets TEXT);
+CREATE TABLE IF NOT EXISTS ebay_calls(ts REAL);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 """
 
@@ -156,10 +165,19 @@ class Api:
             raise ApiError(f"{method}: {str((out or {}).get('error'))[:200]}")
         return out["result"]
 
-    def send(self, url, path, body=None):
+    def ebay_sales(self, query, grader, grade, days, key):
+        url = EBAY + "?" + urllib.parse.urlencode({
+            "q": query, "grader": grader, "grade": grade, "days": days,
+            "match": "strict"})
+        out = self.send(url, "eBay lookup", headers={"X-API-Key": key})
+        if not isinstance(out, dict) or not isinstance(out.get("items"), list):
+            raise ApiError("eBay lookup: unexpected response")
+        return out["items"]
+
+    def send(self, url, path, body=None, headers=None):
         req = urllib.request.Request(url, data=body, headers={
             "User-Agent": "cc-paper-bot/1.0", "Accept": "application/json",
-            "Content-Type": "application/json"})
+            "Content-Type": "application/json", **(headers or {})})
         for attempt in range(5):
             site = url.split("/")[2]
             time.sleep(max(0.0, self.last.get(site, 0) + self.gap - time.time()))
@@ -255,6 +273,55 @@ def read_sale(tx):
                            if a not in tokens and a != USDC]
 
 
+def percentile(cuts, pct):
+    return cuts[int(min(99, max(1, pct))) - 1]
+
+
+def words(text):
+    return set(re.findall(r"[a-z0-9]+", str(text or "").lower().replace("é", "e")))
+
+
+PLAIN = {"pokemon", "en", "the", "of", "and", "card", "cards", "game", "holo",
+         "english", "mint", "gem", "nm", "pristine", "edition"}
+SPECIAL = {"center", "stamp", "stamped", "staff", "prerelease", "error", "jumbo",
+           "signed", "auto", "autograph", "lot", "japanese", "japan", "korean",
+           "chinese", "reverse", "shadowless", "1st"}
+
+
+def ebay_query(name):
+    """(search text, grader, grade) from a name like
+    '2023 #044 Charmander PSA 9 Svp Black Star Promo', else None."""
+    m = re.match(r"\s*\d{4}\S*\s+#(\S+)\s+(.+?)\s+(PSA|CGC|BGS|SGC|TAG)\s+"
+                 r"(\d+(?:\.\d)?)\b", name, re.I)
+    if not m:
+        return None
+    return f"{m[2]} {m[1]}", m[3].upper(), m[4]
+
+
+def same_card(title, name, variant, other_variants):
+    """Does an eBay title fit this exact version of the card?"""
+    t, n, v = words(title), words(name), words(variant)
+    ours = n | v
+    allowed = ours | ({"stamp", "stamped"} if "center" in ours else set())
+    if (SPECIAL & t) - allowed:
+        return False  # the title names a special version that ours is not
+    japanese = {"japanese", "japan", "jp", "jpn"}
+    if japanese & ours and not japanese & t:
+        return False
+    if ("pristine" in n) != ("pristine" in t):
+        return False
+    for other in other_variants:
+        only_theirs, only_ours = words(other) - ours, v - words(other) - n
+        if only_theirs and only_theirs <= t:
+            return False
+        if only_ours and not only_ours & t:
+            return False  # cannot tell it apart from the other version
+    query = ebay_query(name)
+    front = words(query[0]) | words(query[1]) if query else set()
+    set_words = {w for w in ours - front - PLAIN if not w.isdigit()}
+    return not set_words or bool(set_words & t)
+
+
 def card_key(row):
     """Same name, year, grader and grade. Ungraded cards are skipped,
     because condition varies too much to compare them."""
@@ -270,6 +337,11 @@ class Bot:
     def __init__(self, db, api, cfg, clock=time.time, log=print):
         self.db, self.api, self.cfg, self.now, self.log = db, api, cfg, clock, log
         db.executescript(SCHEMA)
+        have = {row[1] for row in db.execute("PRAGMA table_info(lots)")}
+        for col in ("ebay_median REAL", "ebay_sales INTEGER"):
+            if col.split()[0] not in have:
+                db.execute(f"ALTER TABLE lots ADD COLUMN {col}")
+        self.ebay_key = os.environ.get("COMPSAPI_KEY", "").strip()
 
     def q(self, sql, *args):
         return self.db.execute(sql, args).fetchall()
@@ -307,10 +379,17 @@ class Bot:
         self.db.commit()
         self.log(f"{time.strftime('%Y-%m-%d %H:%M')}  {len(live)} graded listings, "
                  f"{sales} real sales loaded")
+        if not self.ebay_key:
+            self.log("  no COMPSAPI_KEY secret, so eBay cannot be checked: not buying")
         for name, c in self.cfg["strategies"].items():
-            sold = self.paper_sell(name)
-            self.reprice(name, c)
-            bought = self.paper_buy(name, c, live)
+            sold = bought = 0
+            try:
+                sold = self.paper_sell(name)
+                self.reprice(name, c)
+                if self.ebay_key:
+                    bought = self.paper_buy(name, c, live)
+            except ApiError as e:
+                self.log(f"  {name}: stopped early, will resume next scan: {e}")
             self.db.commit()
             t = self.totals(name)
             self.log(f"  {name}: bought {bought}, sold {sold}, cash ${t['cash']:.2f}, "
@@ -373,6 +452,71 @@ class Bot:
                 return mint, key
         return None, None
 
+    def variant(self, mint):
+        """Which version of the card this copy is. Names alone can be shared:
+        a Pokemon Center stamped promo has the same name as the plain one."""
+        hit = self.q("SELECT variant FROM variants WHERE mint=?", mint)
+        if hit:
+            return hit[0][0]
+        row = self.api.card(mint)
+        if not row:
+            return None
+        value = " ".join(str(row.get("parallel") or "").lower().split())
+        self.db.execute("INSERT OR REPLACE INTO variants VALUES(?,?)", (mint, value))
+        return value
+
+    def matching_sales(self, key, mint, since):
+        """(price, mint, time) for sales of the same card, grade and version."""
+        mine = self.variant(mint)
+        if mine is None:
+            return []
+        return [r for r in self.q("SELECT price,mint,ts FROM trades WHERE key=? "
+                                  "AND ts>? ORDER BY ts", key, since)
+                if self.variant(r[1]) == mine]
+
+    def ebay_value(self, key, mint, title):
+        """{"n", "median", "targets"} from recent eBay sales, or None if they
+        could not be checked. Only these summary figures are kept."""
+        mine, query = self.variant(mint), ebay_query(title)
+        if mine is None or not query:
+            return None
+        card = f"{key}|{mine}"
+        hit = self.q("SELECT n,median,targets FROM ebay WHERE id=? AND ts>?", card,
+                     self.now() - self.cfg["ebay_cache_hours"] * 3600)
+        if hit:
+            return {"n": hit[0][0], "median": hit[0][1], "targets": json.loads(hit[0][2])}
+        month = datetime.datetime.fromtimestamp(self.now(), datetime.timezone.utc).replace(
+            day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
+        if self.q("SELECT COUNT(*) FROM ebay_calls WHERE ts>=?",
+                  month)[0][0] >= self.cfg["ebay_per_month"]:
+            self.log("  eBay lookups for this month are used up")
+            return None
+        self.db.execute("INSERT INTO ebay_calls VALUES(?)", (self.now(),))
+        self.db.commit()
+        items = self.api.ebay_sales(*query, int(self.cfg["ebay_days"]), self.ebay_key)
+        others = {r[0] for r in self.q(
+            "SELECT DISTINCT v.variant FROM variants v JOIN cards c ON c.mint=v.mint "
+            "WHERE c.key=?", key)} - {mine}
+        prices = []
+        for item in items:
+            try:
+                price = float(item["price"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if price > 0 and same_card(item.get("title"), title, mine, others):
+                prices.append(price)
+        out = {"n": len(prices), "median": None, "targets": {}}
+        if prices:
+            cuts = (statistics.quantiles(prices, n=100, method="inclusive")
+                    if len(prices) > 1 else prices * 99)
+            out["median"] = round(cuts[49], 2)
+            out["targets"] = {s: round(percentile(cuts, c["target_pct"]), 2)
+                              for s, c in self.cfg["strategies"].items()}
+        self.db.execute("INSERT OR REPLACE INTO ebay VALUES(?,?,?,?,?)", (
+            card, self.now(), out["n"], out["median"], json.dumps(out["targets"])))
+        self.db.commit()
+        return out
+
     def paper_sell(self, name):
         """We only count a sale when a matching card really sold, after we
         'bought', at our asking price or more. Each test uses a real sale once."""
@@ -380,11 +524,11 @@ class Bot:
         for lot, key, mint, ask, since in self.q(
                 "SELECT id,key,mint,ask,ask_ts FROM lots "
                 "WHERE strategy=? AND sold IS NULL ORDER BY ask", name):
-            hit = self.q(
-                "SELECT sig,ts FROM trades WHERE key=? AND mint<>? AND price>=? "
+            hit = [r for r in self.q(
+                "SELECT sig,ts,mint FROM trades WHERE key=? AND mint<>? AND price>=? "
                 "AND ts>? AND sig NOT IN (SELECT matched_sale FROM lots WHERE "
-                "strategy=? AND matched_sale IS NOT NULL) ORDER BY ts LIMIT 1",
-                key, mint, ask, since, name)
+                "strategy=? AND matched_sale IS NOT NULL) ORDER BY ts",
+                key, mint, ask, since, name) if self.variant(r[2]) == self.variant(mint)]
             if hit:
                 self.db.execute(
                     "UPDATE lots SET sold=?,gross=?,fee=?,matched_sale=? WHERE id=?",
@@ -394,6 +538,19 @@ class Bot:
         return count
 
     def reprice(self, name, c):
+        # If matching cards now sell for less than we ask, come down to that.
+        window = self.now() - self.cfg["sales_window_days"] * DAY
+        for lot, key, mint, cost, ask in self.q(
+                "SELECT id,key,mint,cost,ask FROM lots WHERE strategy=? "
+                "AND sold IS NULL", name):
+            prices = [x[0] for x in self.matching_sales(key, mint, window)]
+            if len(prices) >= 3:
+                cuts = statistics.quantiles(prices, n=100, method="inclusive")
+                top = round(max(percentile(cuts, c["target_pct"]),
+                                cost * c["price_floor"]), 2)
+                if top < ask * 0.99:
+                    self.db.execute("UPDATE lots SET ask=?,ask_ts=? WHERE id=?",
+                                    (top, self.now(), lot))
         for lot, cost, ask in self.q(
                 "SELECT id,cost,ask FROM lots WHERE strategy=? AND sold IS NULL "
                 "AND ask_ts<=?", name, self.now() - c["drop_every_days"] * DAY):
@@ -403,8 +560,11 @@ class Bot:
 
     def value(self, key, mint, c):
         """Target price for a liquid card, or None if it is not liquid enough."""
-        rows = self.q("SELECT price,mint,ts FROM trades WHERE key=? AND ts>?",
-                      key, self.now() - self.cfg["sales_window_days"] * DAY)
+        since = self.now() - self.cfg["sales_window_days"] * DAY
+        if self.q("SELECT COUNT(*) FROM trades WHERE key=? AND ts>?",
+                  key, since)[0][0] < c["min_sales"]:
+            return None  # skip the version lookups below
+        rows = self.matching_sales(key, mint, since)
         if (len(rows) < c["min_sales"] or
                 len({r[1] for r in rows}) < c["min_copies"] or
                 max(r[2] for r in rows) < self.now() - c["max_days_since_sale"] * DAY):
@@ -414,7 +574,7 @@ class Bot:
         spread = (cuts[74] - cuts[24]) / cuts[49]
         if not c["min_spread"] <= spread <= c["max_spread"]:
             return None
-        return cuts[int(min(99, max(1, c["target_pct"]))) - 1]
+        return percentile(cuts, c["target_pct"])
 
     def paper_buy(self, name, c, live):
         t = self.totals(name)
@@ -447,6 +607,18 @@ class Bot:
         for margin, mint, key, title, price, ask in sorted(deals, reverse=True):
             if key in held or price > cash or today + price > c["max_spend_per_day"]:
                 continue
+            ebay = self.ebay_value(key, mint, title)
+            if not ebay or ebay["n"] < max(1, self.cfg["min_ebay_sales"]):
+                self.log(f"  {name}: skipped, too few matching eBay sales "
+                         f"({ebay['n'] if ebay else 'not checked'}): {title}")
+                continue
+            # Use whichever is lower: Collector Crypt's prices or eBay's.
+            ask = min(ask, round(ebay["targets"][name] * (1 - c["undercut"]), 2))
+            margin = (ask * (1 - self.cfg["seller_fee"]) - price) / price
+            if margin < c["min_margin"]:
+                self.log(f"  {name}: skipped at ${price:.2f}, eBay median "
+                         f"${ebay['median']:.2f}: {title}")
+                continue
             try:
                 m = self.api.market(mint)  # is it still there at that price?
             except ApiError as e:
@@ -455,9 +627,10 @@ class Bot:
             if not m or usdc_price(m.get("listing")) != price:
                 continue
             self.db.execute(
-                "INSERT INTO lots(strategy,mint,key,name,cost,bought,ask,ask_ts) "
-                "VALUES(?,?,?,?,?,?,?,?)",
-                (name, mint, key, title, price, self.now(), ask, self.now()))
+                "INSERT INTO lots(strategy,mint,key,name,cost,bought,ask,ask_ts,"
+                "ebay_median,ebay_sales) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (name, mint, key, title, price, self.now(), ask, self.now(),
+                 ebay["median"], ebay["n"]))
             self.db.commit()
             held.add(key)
             cash, today, count = cash - price, today + price, count + 1
@@ -514,15 +687,17 @@ class Bot:
         meta = dict(self.q("SELECT k,v FROM meta"))
         tests = {}
         for name, c in self.cfg["strategies"].items():
-            cards = [dict(zip(("name", "cost", "bought", "ask", "sold", "net"), r))
+            cards = [dict(zip(("name", "cost", "bought", "ask", "sold", "net",
+                               "ebay", "ebay_sales"), r))
                      for r in self.q(
-                "SELECT name,cost,bought,ask,sold,gross-fee FROM lots "
+                "SELECT name,cost,bought,ask,sold,gross-fee,ebay_median,ebay_sales FROM lots "
                 "WHERE strategy=? ORDER BY COALESCE(sold,bought) DESC", name)]
             tests[name] = {"bankroll": c["bankroll"], "cards": cards, **self.totals(name)}
         data = {"last_scan": float(meta.get("last_scan", 0)),
                 "listings": int(meta.get("listings", 0)),
                 "sales_seen": self.q("SELECT COUNT(*) FROM trades")[0][0],
                 "sales_left": self.q("SELECT COUNT(*) FROM ledger WHERE done=0")[0][0],
+                "ebay_on": bool(self.ebay_key),
                 "files": self.tax_files(os.path.dirname(path)), "tests": tests}
         with open(path, "w") as f:
             json.dump(data, f)

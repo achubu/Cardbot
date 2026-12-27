@@ -17,6 +17,12 @@ Both start with their own pretend $500 and buy only graded cards that sell often
 - **Low risk:** steady prices, small buys, aims for the typical sale price.
 - **High risk:** prices that swing, bigger buys, aims for the high end of recent sales.
 
+## eBay check
+
+Before any pretend buy, the bot looks up recent eBay sales through [CompsAPI](https://compsapi.com). It needs at least 3 matching sales in 30 days and uses the lower of the eBay and Collector Crypt values. Without a key it does not buy.
+
+Get a free key, then add it in **Settings > Secrets and variables > Actions** as `COMPSAPI_KEY`. Never put it in a file.
+
 ## Settings
 
 Edit `config.json`. `min_margin` of 0.08 means 8% profit after fees. `bot.py` lists every setting.
