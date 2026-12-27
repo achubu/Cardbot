@@ -42,6 +42,7 @@ CONFIG = {
     "min_ebay_sales": 3,        # matching eBay sales needed before any buy
     "ebay_cache_hours": 48,     # reuse an eBay lookup for this long
     "ebay_per_month": 95,       # the free CompsAPI plan allows 100
+    "sales_minutes": 15,        # stop reading then, and carry on next scan
     "scan_minutes": 60,
     "request_gap": 0.4,         # seconds between requests to one site
 }
@@ -422,8 +423,12 @@ class Bot:
     def load_sales(self):
         """Read queued entries, newest first. Returns how many were sales."""
         count = 0
+        stop = time.monotonic() + self.cfg["sales_minutes"] * 60
         for sig, ts in self.q("SELECT sig,ts FROM ledger WHERE done=0 "
                               "ORDER BY ts DESC LIMIT ?", int(self.cfg["sales_per_run"])):
+            if time.monotonic() > stop:
+                self.log("  sales lookup is slow today, will carry on next scan")
+                break
             tx = self.api.rpc("getTransaction", [sig, {
                 "encoding": "jsonParsed", "commitment": "confirmed",
                 "maxSupportedTransactionVersion": 1}])
