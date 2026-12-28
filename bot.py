@@ -9,6 +9,7 @@ It has no wallet, no keys and no code that can place an order.
   python3 bot.py once      run one scan
   python3 bot.py run       scan repeatedly until you press Ctrl+C
   python3 bot.py report    show results
+  python3 bot.py alerts    post new buys and sales to GitHub, which emails them
   python3 bot.py export    write site/data.json for the dashboard
 
 Change settings in config.json, not here.
@@ -342,6 +343,11 @@ class Bot:
         for col in ("ebay_median REAL", "ebay_sales INTEGER"):
             if col.split()[0] not in have:
                 db.execute(f"ALTER TABLE lots ADD COLUMN {col}")
+        if "buy_alert" not in have:
+            db.execute("ALTER TABLE lots ADD COLUMN buy_alert INTEGER DEFAULT 0")
+            db.execute("ALTER TABLE lots ADD COLUMN sell_alert INTEGER DEFAULT 0")
+            db.execute("UPDATE lots SET buy_alert=1, sell_alert=(sold IS NOT NULL)")
+            db.commit()
         self.ebay_key = os.environ.get("COMPSAPI_KEY", "").strip()
 
     def q(self, sql, *args):
@@ -643,6 +649,46 @@ class Bot:
                      f"({margin:.0%} margin): {title}")
         return count
 
+    # ---------------------------------------------------------------- alerts
+    def alerts(self, post, user):
+        """Tell the owner about new buys and sales. `post(path, body)` calls the
+        GitHub API. Trades are marked only after GitHub accepts the message."""
+        lines, bought, sold = [], [], []
+        for lot, test, title, cost, ask, sold_at, net, med, told_buy, told_sell in self.q(
+                "SELECT id,strategy,name,cost,ask,sold,gross-fee,ebay_median,"
+                "buy_alert,sell_alert FROM lots WHERE buy_alert=0 OR "
+                "(sold IS NOT NULL AND sell_alert=0) ORDER BY id"):
+            card = "`" + title.replace("`", "'") + "`"  # stops #44 becoming a link
+            if not told_buy:
+                ebay = f", eBay median ${med:.2f}" if med else ""
+                lines.append(f"- **Pretend buy** ({test} risk): {card} for ${cost:.2f}. "
+                             f"Asking ${ask:.2f}{ebay}.")
+                bought.append(lot)
+            if sold_at and not told_sell:
+                gain = net - cost
+                lines.append(f"- **Pretend sale** ({test} risk): {card}, "
+                             f"{'profit' if gain >= 0 else 'loss'} of ${abs(gain):.2f} "
+                             f"after fees (cost ${cost:.2f}).")
+                sold.append(lot)
+        thread = self.q("SELECT v FROM meta WHERE k='alert_issue'")
+        body = f"@{user}\n\n" + "\n".join(lines)
+        done = bool(thread and lines
+                    and post(f"/issues/{thread[0][0]}/comments", {"body": body}))
+        if not thread or (lines and not done):  # first use, or the thread was deleted
+            intro = ("Alerts are on. Each pretend buy or sale will be posted here, "
+                     "and GitHub will notify you.")
+            made = post("/issues", {"title": "Card bot alerts", "body":
+                                    f"@{user}\n\n" + "\n".join([intro, ""] + lines)})
+            if not made:
+                raise ApiError("GitHub would not create the alerts thread")
+            self.db.execute("INSERT OR REPLACE INTO meta VALUES('alert_issue',?)",
+                            (str(made["number"]),))
+        for col, lots in (("buy_alert", bought), ("sell_alert", sold)):
+            self.db.executemany(f"UPDATE lots SET {col}=1 WHERE id=?",
+                                [(x,) for x in lots])
+        self.db.commit()
+        return len(lines)
+
     # ----------------------------------------------------------- tax records
     def tax_files(self, folder):
         """One file of sales per tax year, plus every unsold card."""
@@ -723,7 +769,7 @@ class Bot:
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["check", "once", "run", "report", "export"])
+    ap.add_argument("command", choices=["check", "once", "run", "report", "alerts", "export"])
     ap.add_argument("--db", default="cc_paper.db", help="results file")
     args = ap.parse_args()
     cfg = load_config("config.json")
@@ -741,6 +787,13 @@ def main():
     bot = Bot(sqlite3.connect(args.db), api, cfg)
     if args.command == "report":
         return bot.report()
+    if args.command == "alerts":
+        repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"]
+        sent = bot.alerts(lambda path, body: api.send(
+            f"https://api.github.com/repos/{repo}{path}", "GitHub alert",
+            json.dumps(body).encode(), {"Authorization": f"Bearer {token}"}),
+            repo.split("/")[0])
+        return print(f"{sent} alerts sent")
     if args.command == "export":
         return bot.export("site/data.json")
     while True:

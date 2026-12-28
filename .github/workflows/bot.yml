@@ -7,6 +7,7 @@ permissions:
   contents: write
   pages: write
   id-token: write
+  issues: write
 concurrency:
   group: paper-bot
   cancel-in-progress: false
@@ -35,6 +36,11 @@ jobs:
           fi
       - name: Scan the market
         run: python3 bot.py once
+      - name: Send alerts
+        continue-on-error: true   # unsent alerts are retried next scan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 bot.py alerts
       - name: Save results
         run: |
           python3 bot.py export

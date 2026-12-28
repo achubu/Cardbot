@@ -23,6 +23,10 @@ Before any pretend buy, the bot looks up recent eBay sales through [CompsAPI](ht
 
 Get a free key, then add it in **Settings > Secrets and variables > Actions** as `COMPSAPI_KEY`. Never put it in a file.
 
+## Alerts
+
+Each pretend buy or sale is posted to the **Card bot alerts** issue, and GitHub notifies you. Choose email or phone alerts in your GitHub notification settings. Do not delete that issue; mute it to stop alerts.
+
 ## Settings
 
 Edit `config.json`. `min_margin` of 0.08 means 8% profit after fees. `bot.py` lists every setting.
