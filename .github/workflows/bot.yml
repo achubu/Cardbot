@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 50
     env:
-      COMPSAPI_KEY: ${{ secrets.COMPSAPI_KEY }}
+      COMPSAPI_KEY: ${{ secrets.COMPSAPI_KEY || secrets.COMPS_APIKEY }}
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
