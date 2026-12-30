@@ -22,6 +22,7 @@ SETTINGS = {
     "last_year": 2016,        # newest card year to include
     "discount": 0.25,         # alert when at least this far under value
     "buyer_premium": 0.20,    # Fanatics adds this to a winning bid
+    "min_guide": 40,          # skip cards worth less than this, in dollars
     "min_sales": 4,           # matching sales needed to value a card
     "alert_hours": 30,        # only alert when this close to the end
     "closing_hours": 4,       # scan more often, and remind you, inside this
@@ -82,16 +83,23 @@ def when(text):
     return datetime.datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
 
 
-def search_text(title, grader):
-    """The lot's title without the grade, which is sent separately."""
-    t = re.split(rf"\b{re.escape(grader)}\b", title, flags=re.I)[0]
-    return re.sub(r"[#']|\bHolo\b", " ", t).strip()
+def search_text(title):
+    """A short search: sellers word titles differently, so ask for only the main
+    words here and let same_card() check each result."""
+    want = tokens(title) - PLAIN
+    words, special = [], []
+    for w in re.findall(r"[a-z0-9]+", title.lower().replace("'s", "")):
+        w = SAME.get(w, w)
+        if w not in want or w in words + special or w.isdigit():
+            continue
+        (special if w in SPECIAL else words).append(w)
+    return " ".join(["charizard"] + special[:2] + words[:2])
 
 
 class Watcher:
     def __init__(self, state, fetch, s=SETTINGS, clock=time.time, log=print):
         self.state, self.fetch, self.s, self.now, self.log = state, fetch, s, clock, log
-        for k, v in (("last_scan", 0), ("ends", []), ("calls", []), ("values", {}),
+        for k, v in (("last_scan", 0), ("ends", []), ("calls", []), ("prices", {}),
                      ("alerted", {})):
             state.setdefault(k, v)
 
@@ -139,9 +147,9 @@ class Watcher:
 
     def value(self, lot):
         """{"n", "value"} from recent matching sales. Looked up once per lot."""
-        if lot["id"] in self.state["values"]:
-            return self.state["values"][lot["id"]]
-        items = self.call("comps", q=search_text(lot["title"], lot["grader"]),
+        if lot["id"] in self.state["prices"]:
+            return self.state["prices"][lot["id"]]
+        items = self.call("comps", q=search_text(lot["title"]),
                           grader=lot["grader"], grade=lot["grade"], days=90)
         sales = []
         for x in items:
@@ -160,7 +168,7 @@ class Watcher:
             # Falling price? Trust the newest three over the older ones.
             out["value"] = round(min(statistics.median(prices),
                                      statistics.median(prices[:3])), 2)
-        self.state["values"][lot["id"]] = out
+        self.state["prices"][lot["id"]] = out
         return out
 
     def scan(self, preview=False):
@@ -168,16 +176,17 @@ class Watcher:
         now, s = self.now(), self.s
         self.state["last_scan"] = now
         self.state["ends"] = sorted({l["ends"] for l in lots})
-        for k in ("values", "alerted"):  # forget auctions that finished
+        for k in ("prices", "alerted"):  # forget auctions that finished
             self.state[k] = {i: v for i, v in self.state[k].items() if v["ends"] > now - 86400}
         keep = 1 - s["discount"]
         near = [l for l in lots if preview or 0 < l["ends"] - now < s["alert_hours"] * 3600]
         # Fanatics' own guide price is free, so use it to skip obvious non-deals.
-        cheap = [l for l in near if not l["guide"] or self.total(l) <= keep * l["guide"]]
+        cheap = [l for l in near if not l["guide"] or
+                 (l["guide"] >= s["min_guide"] and self.total(l) <= keep * l["guide"])]
         cheap.sort(key=lambda l: self.total(l) / l["guide"] if l["guide"] else 1)
         budget, deals = s["lookups_per_scan"], []
         for lot in cheap:
-            if lot["id"] not in self.state["values"]:
+            if lot["id"] not in self.state["prices"]:
                 if budget <= 0:
                     continue
                 budget -= 1
@@ -188,7 +197,8 @@ class Watcher:
                 break
             worth = f"${v['value']:,.0f}" if v["value"] else "unknown"
             self.log(f"  {lot['title']}: ${self.total(lot):,.0f} with premium, value {worth} "
-                     f"from {v['n']} matching sales of {v['seen']}")
+                     f"from {v['n']} matching sales of {v['seen']} "
+                     f"(guide ${lot['guide']:,.0f})")
             if not v["value"] or self.total(lot) > keep * v["value"]:
                 continue
             closing = lot["ends"] - now < s["closing_hours"] * 3600
