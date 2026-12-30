@@ -1,5 +1,6 @@
 {
   "seller_fee": 0.02,
+  "ebay_per_month": 20,
   "low": {
     "bankroll": 500,
     "max_per_card": 50,

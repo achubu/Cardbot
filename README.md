@@ -27,6 +27,12 @@ Get a free key, then add it in **Settings > Secrets and variables > Actions** as
 
 Each pretend buy or sale is posted to the **Card bot alerts** issue, and GitHub notifies you. Choose email or phone alerts in your GitHub notification settings. Do not delete that issue; mute it to stop alerts.
 
+## Charizard watch
+
+`charizard.py` checks Fanatics Collect auctions for graded Charizards from 2016 or earlier. It posts to the **Charizard alerts** issue when a bid, with the 20% buyer's premium, is at least 25% under recent matching sales. It never bids. Buy Now listings are not covered, so use a saved search in the Fanatics Collect app for those.
+
+The free CompsAPI plan is shared: 78 lookups a month for this, 20 for the paper bot.
+
 ## Settings
 
 Edit `config.json`. `min_margin` of 0.08 means 8% profit after fees. `bot.py` lists every setting.
