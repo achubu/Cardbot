@@ -175,7 +175,8 @@ class EbayScan:
                 d["value"] = min(d["value"], value or d["value"])
             else:
                 d["note"] += ", eBay sales not checked"
-            if w.good(d["cost"], d["value"]):
+            if (w.good(d["cost"], d["value"]) and len(keep) < s["alerts_per_scan"]
+                    and w.survives({**d, "title": d["card"]}, d["cost"], d["value"])):
                 keep.append(d)
         w.log(f"eBay: {len(keep)} great buys, from {len(w.state['book'])} past sales on file")
         return keep[:s["alerts_per_scan"]]

@@ -162,6 +162,16 @@ def money(x):
         return 0.0
 
 
+def quality(grader, grade, title):
+    """A number for comparing copies of one card: higher is better."""
+    score, top = float(grade), tokens(title) & {"pristine", "black"}
+    if score == 10 and "black" in top and grader == "BGS":
+        return 10.8
+    if score == 10 and (grader in ("PSA", "BGS") or top):
+        return 10.5     # PSA 10, CGC Pristine 10 and BGS 10 beat a plain 10
+    return score + (0.1 if grader == "PSA" else 0)
+
+
 class Watcher:
     list_api, words = LIST_API, staticmethod(tokens)
     ebay = None  # set in main() once the eBay keys exist
@@ -312,6 +322,38 @@ class Watcher:
     def cheap(self, x):
         return 0 < x["price"] <= self.s["check_ratio"] * x["guide"]
 
+    def better_copy(self, x):
+        """The cheapest better-graded copy now on Fanatics Buy Now, or None."""
+        def plain(title):
+            return re.sub(r"\b(pristine|black label)\b", "", title, flags=re.I)
+        query, same = self.matching({**x, "title": plain(x["title"])})
+        mine, best = quality(x["grader"], x["grade"], x["title"]), None
+        for i in self.call("credits", LIST_API, q=query, marketplace="FIXED", status="LIVE",
+                           min_grade=1, sort="lowest_price", per_page=100, page=1) if query else []:
+            title = " ".join(str(i.get("title") or "").split())
+            price = money(i.get("asking_price")) or money(i.get("current_price"))
+            grader = i.get("grading_service")
+            m = re.search(rf"\b{re.escape(str(grader))}\s+(\d+(?:\.\d)?)\b", title, re.I)
+            if (price and m and str(i.get("id")) != x["id"] and same(plain(title))
+                    and quality(grader, m[1], title) > mine
+                    and (not best or price < best[0])):
+                best = (price, f"{grader} {m[1]}"
+                        + (" Pristine" if "pristine" in tokens(title) else ""))
+        return best
+
+    def survives(self, x, price, value):
+        """False if a better-graded copy costs about the same. A card is not worth
+        more than a better copy of it, so that price caps the value."""
+        try:
+            best = self.better_copy(x)
+        except ApiError as e:
+            self.log(f"  could not compare other copies: {e}")
+            return True
+        if best and not self.good(price, min(value, best[0])):
+            self.log(f"  skipped {x['title']} at ${price:,.0f}: a {best[1]} is ${best[0]:,.0f}")
+            return False
+        return True
+
     def good(self, price, value):
         return (price <= (1 - self.s["discount"]) * value
                 and value - price >= self.s["min_saving"])
@@ -387,6 +429,8 @@ class Watcher:
             if good and (not sent or x["price"] < sent["price"] * 0.95):
                 deals.append((x, *good))
         deals.sort(key=lambda d: d[0]["price"] / d[1])
+        deals = [d for d in deals[:2 * s["alerts_per_scan"]]
+                 if self.survives(d[0], d[0]["price"], d[1])]
         self.state["last_scan"] = now
         self.log(f"{len(found)} cards checked, {len(deals)} great buys, "
                  f"{sum(not self.known(x) for x in cheap)} waiting for a price check. "
