@@ -1,5 +1,7 @@
 name: Charizard watch
 on:
+  schedule:
+    - cron: "7 * * * *"   # charizard.py scans only twice a day; extra checks cover late starts
   workflow_dispatch:
     inputs:
       mode:
@@ -32,6 +34,7 @@ jobs:
       - name: Scan
         env:
           COMPSAPI_KEY: ${{ secrets.COMPSAPI_KEY || secrets.COMPS_APIKEY }}
+          CRAWLORA_KEY: ${{ secrets.CRAWLORA_KEY || secrets.CRAWLORA_API_KEY || secrets.CRAWLORAKEY }}
           GITHUB_TOKEN: ${{ github.token }}
           MODE: ${{ inputs.mode || 'scan' }}
         run: python3 charizard.py "$MODE"

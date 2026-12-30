@@ -29,9 +29,9 @@ Each pretend buy or sale is posted to the **Card bot alerts** issue, and GitHub 
 
 ## Charizard watch
 
-`charizard.py` checks Fanatics Collect auctions for graded Charizards from 2016 or earlier. It posts to the **Charizard alerts** issue when a bid, with the 20% buyer's premium, is at least 25% under recent matching sales. It never bids. Buy Now listings are not covered, so use a saved search in the Fanatics Collect app for those.
+`charizard.py` checks Fanatics Collect Buy Now twice a day, after 8 AM and 8 PM Eastern, for graded Charizards from 2016 or earlier. It posts to the **Charizard alerts** issue when a price is at least 25% under recent eBay sales of the same card and grade. It never buys.
 
-The free CompsAPI plan is shared: 78 lookups a month for this, 20 for the paper bot.
+It needs two secrets: `CRAWLORA_KEY` for listings and `COMPSAPI_KEY` for eBay sales. The free CompsAPI plan is shared: 78 lookups a month for this, 20 for the paper bot.
 
 ## Settings
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Watches Fanatics Collect auctions for graded Charizards from 2016 or earlier
-and alerts you when one is well under its recent sale prices.
+"""Watches Fanatics Collect Buy Now for graded Charizards from 2016 or earlier
+and alerts you when one is well under its recent eBay sale prices.
 
-It never bids. Listings and sale prices come from CompsAPI, not from your account.
+It never buys. Listings come from Crawlora and eBay sales from CompsAPI. It does
+not use your Fanatics account.
 
   python3 charizard.py scan      scan if one is due, and send alerts
   python3 charizard.py preview   scan now and print values, without alerts
@@ -15,22 +16,27 @@ import statistics
 import sys
 import time
 import urllib.parse
+import zoneinfo
 
 from bot import Api, ApiError
 
 SETTINGS = {
     "last_year": 2016,        # newest card year to include
     "discount": 0.25,         # alert when at least this far under value
-    "buyer_premium": 0.20,    # Fanatics adds this to a winning bid
-    "min_guide": 40,          # skip cards worth less than this, in dollars
+    "min_price": 20,          # skip listings cheaper than this, in dollars
     "min_sales": 4,           # matching sales needed to value a card
-    "alert_hours": 30,        # only alert when this close to the end
-    "closing_hours": 4,       # scan more often, and remind you, inside this
-    "lookups_per_scan": 6,    # sale lookups in one scan
+    "scan_hours": [8, 20],    # two scans a day, from these Eastern hours
+    "value_days": 14,         # look a card's value up again after this
+    "max_pages": 12,          # 100 listings each
+    "alerts_per_scan": 10,
+    "lookups_per_scan": 6,    # eBay lookups in one scan
     "lookups_per_month": 78,  # of the 100 on the free plan; bot.py has the rest
+    "credits_per_month": 1800,  # of Crawlora's 2,000 on the free plan
 }
 STATE = "charizard.json"
-API = "https://api.compsapi.com/v1/"
+EASTERN = zoneinfo.ZoneInfo("America/New_York")
+SALES_API = "https://api.compsapi.com/v1/comps"
+LIST_API = "https://api.crawlora.net/api/v1/fanaticscollect/search"
 
 SAME = {"first": "1st", "jpn": "japanese", "japan": "japanese", "jp": "japanese",
         "rev": "reverse", "signed": "auto", "autograph": "auto", "autographed": "auto",
@@ -79,10 +85,6 @@ def same_card(lot_title, sale_title):
     return not set_words or len(set_words & b) * 2 >= len(set_words)
 
 
-def when(text):
-    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
-
-
 def search_text(title):
     """A short search: sellers word titles differently, so ask for only the main
     words here and let same_card() check each result."""
@@ -96,135 +98,166 @@ def search_text(title):
     return " ".join(["charizard"] + special[:2] + words[:2])
 
 
+def money(x):
+    try:
+        return float(x["amount"] if isinstance(x, dict) else x)
+    except (KeyError, TypeError, ValueError):
+        return 0.0
+
+
+def guide_price(row):
+    """Fanatics' own estimate, if the feed passes it on."""
+    for box in (row, row.get("extras") or {}):
+        for k, v in box.items():
+            if re.search(r"guide_?value|estimated_?value|market_?value", k, re.I) and money(v):
+                return money(v)
+    return 0.0
+
+
 class Watcher:
     def __init__(self, state, fetch, s=SETTINGS, clock=time.time, log=print):
         self.state, self.fetch, self.s, self.now, self.log = state, fetch, s, clock, log
-        for k, v in (("last_scan", 0), ("ends", []), ("calls", []), ("prices", {}),
-                     ("alerted", {})):
+        for k, v in (("last_scan", 0), ("calls", []), ("credits", []), ("cards", {}),
+                     ("told", {})):
             state.setdefault(k, v)
 
-    def lookups_left(self):
+    def left(self, kind):
         month = datetime.datetime.fromtimestamp(self.now(), datetime.timezone.utc).replace(
             day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
-        self.state["calls"] = [t for t in self.state["calls"] if t >= month]
-        return self.s["lookups_per_month"] - len(self.state["calls"])
+        self.state[kind] = [t for t in self.state[kind] if t >= month]
+        limit = {"calls": "lookups_per_month", "credits": "credits_per_month"}[kind]
+        return self.s[limit] - len(self.state[kind])
 
-    def call(self, path, **query):
-        if self.lookups_left() <= 0:
-            raise ApiError("this month's lookups are used up")
-        self.state["calls"].append(self.now())
-        out = self.fetch(path, query)
-        if not isinstance(out, dict) or not isinstance(out.get("items"), list):
-            raise ApiError(f"{path}: unexpected response")
-        return out["items"]
+    def call(self, kind, url, **query):
+        if self.left(kind) <= 0:
+            raise ApiError("this month's free lookups are used up")
+        self.state[kind].append(self.now())
+        out = self.fetch(kind, url, query)
+        rows = out.get("items") if kind == "calls" else (out.get("data") or {}).get("results")
+        if not isinstance(rows, list):
+            raise ApiError("unexpected response")
+        return rows
 
     def due(self):
-        age = self.now() - self.state["last_scan"]
-        closing = any(0 < e - self.now() < self.s["closing_hours"] * 3600
-                      for e in self.state["ends"])
-        return age > 20 * 3600 or (closing and age > 50 * 60)
+        """True once per slot: after 8 AM and after 8 PM Eastern by default."""
+        now = datetime.datetime.fromtimestamp(self.now(), EASTERN)
+        slots = [(now - datetime.timedelta(days=d)).replace(
+            hour=h, minute=0, second=0, microsecond=0)
+            for d in (0, 1) for h in self.s["scan_hours"]]
+        return self.state["last_scan"] < max(x for x in slots if x <= now).timestamp()
 
-    def lots(self):
-        found = []
-        for x in self.call("active", source="fanatics", q="charizard", per_page=200):
-            auth, raw = x.get("authenticity") or {}, x.get("raw") or {}
-            title = x.get("title") or ""
-            year = raw.get("year") or (re.findall(r"\b(?:19|20)\d\d\b", title) or [None])[0]
-            try:
-                if (int(year) > self.s["last_year"] or x["format"] != "AUCTION" or
-                        "charizard" not in title.lower()):
-                    continue
-                found.append({"id": x["item_id"], "title": title, "url": x["url"],
-                              "bid": float(x["price"]), "ends": when(x["ends_at"]),
-                              "grader": auth["grader"], "grade": f"{float(auth['grade']):g}",
-                              "guide": float(raw.get("guide_value") or 0)})
-            except (KeyError, TypeError, ValueError):
-                continue  # ungraded, or missing something we need
-        return found
+    def listings(self):
+        found = {}
+        for page in range(1, self.s["max_pages"] + 1):
+            rows = self.call("credits", LIST_API, q="charizard", marketplace="FIXED",
+                             status="LIVE", max_year=self.s["last_year"], min_grade=1,
+                             sort="recently_added", per_page=100, page=page)
+            for x in rows:
+                title = str(x.get("title") or "")
+                year = x.get("year") or (re.findall(r"\b(?:19|20)\d\d\b", title) or [0])[0]
+                price = money(x.get("asking_price")) or money(x.get("current_price"))
+                try:
+                    grade = f"{float(x['grade']):g}"
+                    ok = (0 < int(year) <= self.s["last_year"] and float(grade) >= 1 and
+                          x.get("marketplace", "FIXED") == "FIXED" and
+                          "charizard" in title.lower() and price >= self.s["min_price"])
+                    grader = {"BVG": "BGS", "CSG": "CGC"}.get(
+                        x["grading_service"], x["grading_service"])
+                    if ok and grader in ("PSA", "CGC", "BGS", "SGC"):
+                        found[str(x["id"])] = {
+                            "id": str(x["id"]), "title": title, "url": x["url"],
+                            "price": price, "grader": grader, "grade": grade,
+                            "guide": guide_price(x), "great": bool(x.get("great_price")),
+                            "offers": bool(x.get("allow_offers"))}
+                except (KeyError, TypeError, ValueError):
+                    continue  # ungraded, or missing something we need
+            if len(rows) < 100:
+                break
+        return list(found.values())
 
-    def total(self, lot):
-        return lot["bid"] * (1 + self.s["buyer_premium"])
+    def card_id(self, x):
+        return " ".join(sorted(tokens(x["title"]))) + f"|{x['grader']}|{x['grade']}"
 
-    def value(self, lot):
-        """{"n", "value"} from recent matching sales. Looked up once per lot."""
-        if lot["id"] in self.state["prices"]:
-            return self.state["prices"][lot["id"]]
-        items = self.call("comps", q=search_text(lot["title"]),
-                          grader=lot["grader"], grade=lot["grade"], days=90)
+    def known(self, x):
+        v = self.state["cards"].get(self.card_id(x))
+        return v if v and v["ts"] > self.now() - self.s["value_days"] * 86400 else None
+
+    def value(self, x):
+        """{"n", "value"} from eBay sales of the same card and grade."""
+        items = self.call("calls", SALES_API, q=search_text(x["title"]),
+                          grader=x["grader"], grade=x["grade"], days=90)
         sales = []
-        for x in items:
-            if x.get("item_id") == lot["id"] or not same_card(lot["title"], x.get("title")):
-                continue
-            try:
-                price = float(x["price"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if price > 0:
-                sales.append((str(x.get("last_sold") or ""), price))
+        for i in items:
+            if same_card(x["title"], i.get("title")) and money(i.get("price")):
+                sales.append((str(i.get("last_sold") or ""), money(i["price"])))
         sales.sort(reverse=True)
-        out = {"n": len(sales), "value": None, "ends": lot["ends"], "seen": len(items)}
+        out = {"n": len(sales), "value": None, "seen": len(items), "ts": self.now()}
         if len(sales) >= self.s["min_sales"]:
             prices = [p for _, p in sales]
             # Falling price? Trust the newest three over the older ones.
             out["value"] = round(min(statistics.median(prices),
                                      statistics.median(prices[:3])), 2)
-        self.state["prices"][lot["id"]] = out
+        self.state["cards"][self.card_id(x)] = out
         return out
 
-    def scan(self, preview=False):
-        lots = self.lots()
-        now, s = self.now(), self.s
-        self.state["last_scan"] = now
-        self.state["ends"] = sorted({l["ends"] for l in lots})
-        for k in ("prices", "alerted"):  # forget auctions that finished
-            self.state[k] = {i: v for i, v in self.state[k].items() if v["ends"] > now - 86400}
-        keep = 1 - s["discount"]
-        near = [l for l in lots if preview or 0 < l["ends"] - now < s["alert_hours"] * 3600]
-        # Fanatics' own guide price is free, so use it to skip obvious non-deals.
-        cheap = [l for l in near if not l["guide"] or
-                 (l["guide"] >= s["min_guide"] and self.total(l) <= keep * l["guide"])]
-        cheap.sort(key=lambda l: self.total(l) / l["guide"] if l["guide"] else 1)
-        budget, deals = s["lookups_per_scan"], []
-        for lot in cheap:
-            if lot["id"] not in self.state["prices"]:
-                if budget <= 0:
-                    continue
-                budget -= 1
+    def scan(self):
+        s, keep = self.s, 1 - self.s["discount"]
+        found = self.listings()
+        first_seen = self.state.setdefault("seen", {})
+        fresh = [x["id"] for x in found if x["id"] not in first_seen]
+        live = {x["id"] for x in found}
+        self.state["seen"] = {i: t for i, t in first_seen.items() if i in live}
+        self.state["seen"].update({i: self.now() for i in fresh})
+        self.state["told"] = {i: p for i, p in self.state["told"].items() if i in live}
+        self.state["cards"] = {k: v for k, v in self.state["cards"].items()
+                               if v["ts"] > self.now() - s["value_days"] * 86400}
+
+        # eBay lookups are limited, so check the likeliest bargains first.
+        def promising(x):
+            return x["great"] or (x["guide"] and x["price"] <= keep * x["guide"])
+        queue = [x for x in found if promising(x) and not self.known(x)]
+        queue.sort(key=lambda x: (x["id"] not in fresh,
+                                  x["price"] / x["guide"] if x["guide"] else 1))
+        budget = s["lookups_per_scan"]
+        for x in queue:
+            if budget <= 0 or self.known(x):
+                continue
+            budget -= 1
             try:
-                v = self.value(lot)
+                v = self.value(x)
             except ApiError as e:
                 self.log(f"  could not value a card: {e}")
                 break
             worth = f"${v['value']:,.0f}" if v["value"] else "unknown"
-            self.log(f"  {lot['title']}: ${self.total(lot):,.0f} with premium, value {worth} "
-                     f"from {v['n']} matching sales of {v['seen']} "
-                     f"(guide ${lot['guide']:,.0f})")
-            if not v["value"] or self.total(lot) > keep * v["value"]:
-                continue
-            closing = lot["ends"] - now < s["closing_hours"] * 3600
-            told = self.state["alerted"].get(lot["id"])
-            if not told or (closing and not told["closing"]):
-                deals.append((lot, v, closing))
-        self.log(f"{len(lots)} graded Charizard auctions from {s['last_year']} or earlier, "
-                 f"{len(near)} ending soon, {len(deals)} to alert, "
-                 f"{self.lookups_left()} lookups left this month")
-        return deals
+            self.log(f"  {x['title']}: ${x['price']:,.0f}, eBay value {worth} from "
+                     f"{v['n']} matching sales of {v['seen']} (guide ${x['guide']:,.0f})")
+        deals = []
+        for x in found:
+            v, told = self.known(x), self.state["told"].get(x["id"])
+            if (v and v["value"] and x["price"] <= keep * v["value"] and
+                    (told is None or x["price"] < told * 0.95)):
+                deals.append((x, v))
+        deals.sort(key=lambda d: d[0]["price"] / d[1]["value"])
+        self.state["last_scan"] = self.now()
+        self.log(f"{len(found)} graded Charizards listed, {len(fresh)} new, "
+                 f"{sum(map(promising, found))} promising, {len(deals)} great buys. Left this "
+                 f"month: {self.left('calls')} eBay lookups, {self.left('credits')} credits")
+        return deals[:s["alerts_per_scan"]]
 
     def message(self, deals):
         lines = []
-        for lot, v, closing in deals:
-            limit = v["value"] * (1 - self.s["discount"]) / (1 + self.s["buyer_premium"])
-            hours = max(0, (lot["ends"] - self.now()) / 3600)
-            title = lot["title"].replace("`", "'")
+        for x, v in deals:
+            off = 1 - x["price"] / v["value"]
+            title = x["title"].replace("`", "'")
             lines.append(
                 f"### `{title}`\n"
-                f"- **Bid now:** ${lot['bid']:,.0f} (${self.total(lot):,.0f} with the "
-                f"{self.s['buyer_premium']:.0%} buyer's premium)\n"
-                f"- **Recent value:** ${v['value']:,.0f}, from {v['n']} matching sales\n"
-                f"- **Still a great buy up to a bid of:** ${int(limit):,}\n"
-                f"- **Ends in:** about {hours:.0f} hours{' (last reminder)' if closing else ''}\n"
-                f"- [Open on Fanatics Collect]({lot['url']})")
-        return "\n\n".join(lines) + "\n\nBefore tax and shipping. Check the card and version first."
+                f"- **Buy Now price:** ${x['price']:,.2f}"
+                f"{' (accepts offers)' if x['offers'] else ''}\n"
+                f"- **Recent eBay value:** ${v['value']:,.0f}, from {v['n']} matching sales\n"
+                f"- **Discount:** {off:.0%}\n"
+                f"- [Open on Fanatics Collect]({x['url']})")
+        return ("\n\n".join(lines) +
+                "\n\nBefore tax and shipping. Check the card and version before you buy.")
 
     def alert(self, deals, post, user):
         number = self.state.get("issue")
@@ -233,48 +266,53 @@ class Watcher:
             if not (number and post(f"/issues/{number}/comments", body)):
                 number = None
         if not number:
-            text = ("Charizard alerts are on. Graded Charizard auctions from 2016 or "
-                    "earlier that look like great buys will be posted here.")
+            text = ("Charizard alerts are on. Graded Charizards from 2016 or earlier that "
+                    "are a great price on Fanatics Collect Buy Now will be posted here.")
             made = post("/issues", {"title": "Charizard alerts", "body": f"@{user}\n\n{text}"
                                     + (f"\n\n{self.message(deals)}" if deals else "")})
             if not made:
                 raise ApiError("GitHub would not create the alerts thread")
             self.state["issue"] = made["number"]
-        for lot, _, closing in deals:
-            self.state["alerted"][lot["id"]] = {"ends": lot["ends"], "closing": closing}
+        for x, _ in deals:
+            self.state["told"][x["id"]] = x["price"]
 
 
 def main():
     if len(sys.argv) != 2 or sys.argv[1] not in ("scan", "preview"):
         sys.exit(__doc__)
-    key = os.environ.get("COMPSAPI_KEY", "").strip()
-    if not key:
-        sys.exit("Error: COMPSAPI_KEY is not set")
+    keys = {"calls": os.environ.get("COMPSAPI_KEY", "").strip(),
+            "credits": os.environ.get("CRAWLORA_KEY", "").strip()}
+    if not all(keys.values()):
+        return print("Waiting for the CRAWLORA_KEY and COMPSAPI_KEY secrets")
     state = {}
     if os.path.exists(STATE):
         with open(STATE) as f:
             state = json.load(f)
-    api = Api("https://api.compsapi.com", 6.5)  # the free plan allows 10 a minute
+    # CompsAPI's free plan allows 10 requests a minute.
+    apis = {"calls": Api(SALES_API, 6.5), "credits": Api(LIST_API, 2)}
+    headers = {"calls": "X-API-Key", "credits": "x-api-key"}
 
-    def fetch(path, query):
-        return api.send(f"{API}{path}?{urllib.parse.urlencode(query)}", path,
-                        headers={"X-API-Key": key})
+    def fetch(kind, url, query):
+        out = apis[kind].send(f"{url}?{urllib.parse.urlencode(query)}", "lookup",
+                              headers={headers[kind]: keys[kind]})
+        return out if isinstance(out, dict) else {}
 
     def post(path, body):
-        return api.send(f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}{path}",
-                        "GitHub alert", json.dumps(body).encode(),
-                        {"Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}"})
+        return apis["credits"].send(
+            f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}{path}",
+            "GitHub alert", json.dumps(body).encode(),
+            {"Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}"})
 
     w = Watcher(state, fetch)
     try:
         if sys.argv[1] == "preview":
-            for lot, _, _ in w.scan(preview=True):
-                print("  WOULD ALERT", lot["title"])
+            for x, v in w.scan():
+                print(f"  WOULD ALERT ${x['price']:,.0f} vs ${v['value']:,.0f} {x['title']}")
         elif w.due():
             w.alert(w.scan(), post, os.environ["GITHUB_REPOSITORY"].split("/")[0])
         else:
             print("No scan due yet")
-    finally:  # always keep the lookup count, even after an error
+    finally:  # always keep the lookup counts, even after an error
         with open(STATE, "w") as f:
             json.dump(state, f)
 
