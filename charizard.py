@@ -152,6 +152,9 @@ class Watcher:
             rows = self.call("credits", LIST_API, q="charizard", marketplace="FIXED",
                              status="LIVE", max_year=self.s["last_year"], min_grade=1,
                              sort="recently_added", per_page=100, page=page)
+            if page == 1 and rows and "preview" in sys.argv:
+                self.log("  SAMPLE " + json.dumps(
+                    {k: v for k, v in rows[0].items() if "image" not in k})[:3000])
             for x in rows:
                 title = str(x.get("title") or "")
                 year = x.get("year") or (re.findall(r"\b(?:19|20)\d\d\b", title) or [0])[0]
@@ -214,7 +217,7 @@ class Watcher:
 
         # eBay lookups are limited, so check the likeliest bargains first.
         def promising(x):
-            return x["great"] or (x["guide"] and x["price"] <= keep * x["guide"])
+            return x["great"] or 0 < x["price"] <= keep * x["guide"]
         queue = [x for x in found if promising(x) and not self.known(x)]
         queue.sort(key=lambda x: (x["id"] not in fresh,
                                   x["price"] / x["guide"] if x["guide"] else 1))
