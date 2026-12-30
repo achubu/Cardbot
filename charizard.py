@@ -190,7 +190,10 @@ class Watcher:
             raise ApiError("this month's free lookups are used up")
         self.state[kind].append(self.now())
         out = self.fetch(kind, url, query)
-        rows = out.get("items") if kind == "calls" else (out.get("data") or {}).get("results")
+        box, name = (out, "items") if kind == "calls" else (out.get("data") or {}, "results")
+        rows = box.get(name)
+        if name in box and rows is None or box.get("total") == 0:
+            return []  # nothing found
         if not isinstance(rows, list):
             raise ApiError("unexpected response")
         return rows
@@ -344,7 +347,7 @@ class Watcher:
                        key=lambda x: (x["sure"] < 3, x["price"] / x["guide"]))
 
         def check(kind, look, wanted):
-            budget = self.allowance(kind)
+            budget, failures = self.allowance(kind), 0
             for x in wanted:
                 if budget <= 0:
                     break
@@ -357,7 +360,9 @@ class Watcher:
                     look(x)
                 except ApiError as e:
                     self.log(f"  a price check failed: {e}")
-                    break
+                    failures += 1
+                    if failures == 3:
+                        break
 
         check("credits", self.check_fanatics, cheap)
         # eBay is the scarcer one: confirm likely deals, then cards Fanatics lacks.
