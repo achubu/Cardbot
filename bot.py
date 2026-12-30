@@ -324,6 +324,36 @@ def same_card(title, name, variant, other_variants):
     return not set_words or bool(set_words & t)
 
 
+def read_population(row):
+    """The grading company's own counts for this exact card, or None."""
+    p = row.get("population") or {}
+    if not p.get("totalPopulation"):
+        return None
+    return {"grader": str(p.get("gradingCompany") or row.get("gradingCompany") or "").upper(),
+            "grade": str(p.get("grade") or "").lstrip("g").replace("_", "."),
+            "at": p.get("gradePopulation"), "higher": p.get("populationHigher"),
+            "total": p["totalPopulation"], "gems": p.get("gemTotal"),
+            "date": str(p.get("lastUpdated") or "")[:10]}
+
+
+def pop_text(p):
+    if p["grade"]:
+        return (f"{p['grader']} pop: {p['at'] or 0:,} at grade {p['grade']}, "
+                f"{p['higher'] or 0:,} higher.")
+    return f"{p['grader']} pop: {p['total']:,} graded, {p['gems'] or 0:,} gem mint."
+
+
+def same_version(a, b):
+    """Are these two Collector Crypt cards the same version, ignoring grader?"""
+    def parts(row):
+        version = words(row.get("parallel")) - PLAIN - {"stamp", "stamped", "winner"}
+        return version, (version | words(row.get("itemName"))) & SPECIAL - {"stamp", "stamped"}
+    (va, sa), (vb, sb) = parts(a), parts(b)
+    if sa != sb or bool(va) != bool(vb):
+        return False
+    return not va or len(va & vb) * 2 >= min(len(va), len(vb))
+
+
 def card_key(row):
     """Same name, year, grader and grade. Ungraded cards are skipped,
     because condition varies too much to compare them."""
@@ -340,7 +370,7 @@ class Bot:
         self.db, self.api, self.cfg, self.now, self.log = db, api, cfg, clock, log
         db.executescript(SCHEMA)
         have = {row[1] for row in db.execute("PRAGMA table_info(lots)")}
-        for col in ("ebay_median REAL", "ebay_sales INTEGER"):
+        for col in ("ebay_median REAL", "ebay_sales INTEGER", "pop TEXT"):
             if col.split()[0] not in have:
                 db.execute(f"ALTER TABLE lots ADD COLUMN {col}")
         if "buy_alert" not in have:
@@ -395,6 +425,7 @@ class Bot:
                 self.reprice(name, c)
                 if self.ebay_key:
                     bought = self.paper_buy(name, c, live)
+                self.fill_population(name)
             except ApiError as e:
                 self.log(f"  {name}: stopped early, will resume next scan: {e}")
             self.db.commit()
@@ -484,6 +515,35 @@ class Bot:
         return [r for r in self.q("SELECT price,mint,ts FROM trades WHERE key=? "
                                   "AND ts>? ORDER BY ts", key, since)
                 if self.variant(r[1]) == mine]
+
+    def population(self, mint, key):
+        """PSA and CGC population for a card. The other grader's figures come from
+        another copy of the same version, so they are not always available."""
+        row = self.api.card(mint)
+        if not row:
+            return None
+        found = [p for p in [read_population(row)] if p]
+        front = re.match(r"(\d{4}\S* #\S+ .+?) (psa|cgc|bgs|beckett|sgc|tag) ", key)
+        mine = str(row.get("gradingCompany") or "").lower()
+        for other in ("psa", "cgc"):
+            if other == mine or not front:
+                continue
+            for (copy,) in self.q("SELECT mint FROM cards WHERE key LIKE ? LIMIT 4",
+                                  f"{front[1]} {other} %"):
+                twin = self.api.card(copy)
+                pop = read_population(twin) if twin and same_version(row, twin) else None
+                if pop:
+                    found.append({**pop, "grade": None, "at": None, "higher": None})
+                    break
+        return found
+
+    def fill_population(self, name):
+        for lot, mint, key in self.q("SELECT id,mint,key FROM lots WHERE strategy=? "
+                                     "AND sold IS NULL AND pop IS NULL", name):
+            pop = self.population(mint, key)
+            if pop is not None:
+                self.db.execute("UPDATE lots SET pop=? WHERE id=?", (json.dumps(pop), lot))
+                self.db.commit()
 
     def ebay_value(self, key, mint, title):
         """{"n", "median", "targets"} from recent eBay sales, or None if they
@@ -654,15 +714,17 @@ class Bot:
         """Tell the owner about new buys and sales. `post(path, body)` calls the
         GitHub API. Trades are marked only after GitHub accepts the message."""
         lines, bought, sold = [], [], []
-        for lot, test, title, cost, ask, sold_at, net, med, told_buy, told_sell in self.q(
-                "SELECT id,strategy,name,cost,ask,sold,gross-fee,ebay_median,"
+        for (lot, test, title, cost, ask, sold_at, net, med, pop, told_buy,
+             told_sell) in self.q(
+                "SELECT id,strategy,name,cost,ask,sold,gross-fee,ebay_median,pop,"
                 "buy_alert,sell_alert FROM lots WHERE buy_alert=0 OR "
                 "(sold IS NOT NULL AND sell_alert=0) ORDER BY id"):
             card = "`" + title.replace("`", "'") + "`"  # stops #44 becoming a link
             if not told_buy:
                 ebay = f", eBay median ${med:.2f}" if med else ""
                 lines.append(f"- **Pretend buy** ({test} risk): {card} for ${cost:.2f}. "
-                             f"Asking ${ask:.2f}{ebay}.")
+                             f"Asking ${ask:.2f}{ebay}."
+                             + "".join(" " + pop_text(p) for p in json.loads(pop or "[]")))
                 bought.append(lot)
             if sold_at and not told_sell:
                 gain = net - cost
@@ -739,10 +801,12 @@ class Bot:
         tests = {}
         for name, c in self.cfg["strategies"].items():
             cards = [dict(zip(("name", "cost", "bought", "ask", "sold", "net",
-                               "ebay", "ebay_sales"), r))
+                               "ebay", "ebay_sales", "pop"), r))
                      for r in self.q(
-                "SELECT name,cost,bought,ask,sold,gross-fee,ebay_median,ebay_sales FROM lots "
+                "SELECT name,cost,bought,ask,sold,gross-fee,ebay_median,ebay_sales,pop FROM lots "
                 "WHERE strategy=? ORDER BY COALESCE(sold,bought) DESC", name)]
+            for card in cards:
+                card["pop"] = json.loads(card["pop"] or "[]")
             tests[name] = {"bankroll": c["bankroll"], "cards": cards, **self.totals(name)}
         data = {"last_scan": float(meta.get("last_scan", 0)),
                 "listings": int(meta.get("listings", 0)),

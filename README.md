@@ -23,6 +23,10 @@ Before any pretend buy, the bot looks up recent eBay sales through [CompsAPI](ht
 
 Get a free key, then add it in **Settings > Secrets and variables > Actions** as `COMPSAPI_KEY`. Never put it in a file.
 
+## Population
+
+Each pretend buy shows its grader's population on the dashboard, plus the other of PSA and CGC when Collector Crypt has a copy of the same version. The counts come from Collector Crypt's card data and can be weeks old, so each shows its date.
+
 ## Alerts
 
 Each pretend buy or sale is posted to the **Card bot alerts** issue, and GitHub notifies you. Choose email or phone alerts in your GitHub notification settings. Do not delete that issue; mute it to stop alerts.

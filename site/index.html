@@ -48,6 +48,13 @@ function row(name,sub,amt,amtSub,cls){
   li.append(a,b);return li}
 const list=(rows,empty)=>{const u=el('ul');u.append(...(rows.length?rows:[el('li',empty,'mute')]));return u};
 const fact=(k,v)=>{const w=el('div');w.append(el('dt',k),el('dd',v));return w};
+const num=n=>(n||0).toLocaleString();
+const popLine=p=>p.grade?p.grader+' pop: '+num(p.at)+' at grade '+p.grade+', '+num(p.higher)+' higher, '+num(p.total)+' graded':p.grader+' pop: '+num(p.total)+' graded, '+num(p.gems)+' gem mint';
+function withPop(li,c){
+  const box=li.firstChild,have=c.pop.map(p=>p.grader);
+  c.pop.forEach(p=>box.append(el('div',popLine(p)+(p.date?' (as of '+p.date+')':''),'mute')));
+  if(!c.sold||c.pop.length)['PSA','CGC'].filter(g=>!have.includes(g)).forEach(g=>box.append(el('div',g+' pop: not found for this version','mute')));
+  return li}
 const ebay=c=>c.ebay?', eBay median '+usd(c.ebay)+' from '+c.ebay_sales+' sales':', bought before eBay checks';
 const TITLES={low:'Low risk',high:'High risk'};
 function test(key,t,now){
@@ -55,8 +62,8 @@ function test(key,t,now){
   dl.append(fact('Pretend cash left',usd(t.cash)+' of '+usd(t.bankroll)),fact('Unsold cards, if sold at asking price',usd(t.paper,true)));
   s.append(el('h2',TITLES[key]||key),el('div',usd(t.realized,true),'profit '+tone(t.realized)),
     el('div','Pretend profit on sold cards, after fees','mute'),dl,el('h3','Waiting to sell'),
-    list(held.map(c=>row(c.name,'Held '+days(now-c.bought)+ebay(c),'Ask '+usd(c.ask),'Cost '+usd(c.cost))),'No cards yet.'),el('h3','Sold'),
-    list(sold.map(c=>row(c.name,'Sold after '+days(c.sold-c.bought),usd(c.net-c.cost,true),'Cost '+usd(c.cost),tone(c.net-c.cost))),'Nothing sold yet.'));
+    list(held.map(c=>withPop(row(c.name,'Held '+days(now-c.bought)+ebay(c),'Ask '+usd(c.ask),'Cost '+usd(c.cost)),c)),'No cards yet.'),el('h3','Sold'),
+    list(sold.map(c=>withPop(row(c.name,'Sold after '+days(c.sold-c.bought),usd(c.net-c.cost,true),'Cost '+usd(c.cost),tone(c.net-c.cost)),c)),'Nothing sold yet.'));
   return s}
 fetch('data.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{
   const now=Date.now()/1000;
