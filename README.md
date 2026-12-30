@@ -27,9 +27,14 @@ Get a free key, then add it in **Settings > Secrets and variables > Actions** as
 
 Each pretend buy or sale is posted to the **Card bot alerts** issue, and GitHub notifies you. Choose email or phone alerts in your GitHub notification settings. Do not delete that issue; mute it to stop alerts.
 
-## Charizard watch
+## Fanatics deals
 
-`charizard.py` checks Fanatics Collect Buy Now twice a day, after 8 AM and 8 PM Eastern, for graded Charizards from 2016 or earlier. It posts to the **Charizard alerts** issue when a price is at least 25% under recent eBay sales of the same card and grade. It never buys.
+`charizard.py` checks Fanatics Collect Buy Now twice a day, after 8 AM and 8 PM Eastern, for graded cards:
+
+- Charizard from 2016 or earlier, over $20
+- Dragon Ball Fusion World, Gundam TCG, Riftbound, and One Piece (Luffy or Nami), between $10 and $100
+
+It posts to the **Fanatics deal alerts** issue when a price is at least 25% under recent eBay sales of the same card and grade. If eBay has too few sales, it can fall back to Fanatics' own guide price, and says so. It never buys. Edit `WATCHES` in the file to change what it looks for.
 
 It needs two secrets: `CRAWLORA_KEY` for listings and `COMPSAPI_KEY` for eBay sales. The free CompsAPI plan is shared: 78 lookups a month for this, 20 for the paper bot.
 
