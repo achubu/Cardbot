@@ -167,8 +167,10 @@ def quality(grader, grade, title):
     score, top = float(grade), tokens(title) & {"pristine", "black"}
     if score == 10 and "black" in top and grader == "BGS":
         return 10.8
-    if score == 10 and (grader in ("PSA", "BGS") or top):
-        return 10.5     # PSA 10, CGC Pristine 10 and BGS 10 beat a plain 10
+    if score == 10 and grader in ("PSA", "BGS"):
+        return 10.6     # usually worth a little more than a CGC Pristine 10
+    if score == 10 and top:
+        return 10.5     # CGC Pristine 10, well above a plain CGC 10
     return score + (0.1 if grader == "PSA" else 0)
 
 
