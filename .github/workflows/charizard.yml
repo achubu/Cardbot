@@ -35,6 +35,8 @@ jobs:
         env:
           COMPSAPI_KEY: ${{ secrets.COMPSAPI_KEY || secrets.COMPS_APIKEY }}
           CRAWLORA_KEY: ${{ secrets.CRAWLORA_KEY || secrets.CRAWLORA_API_KEY || secrets.CRAWLORAKEY }}
+          EBAY_CLIENT_ID: ${{ secrets.EBAY_CLIENT_ID }}
+          EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}
           GITHUB_TOKEN: ${{ github.token }}
           MODE: ${{ inputs.mode || 'scan' }}
         run: python3 charizard.py "$MODE"

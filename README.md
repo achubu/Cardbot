@@ -38,6 +38,10 @@ It posts to the **Fanatics deal alerts** issue when a price is at least 25% and 
 
 It needs two secrets: `CRAWLORA_KEY` for Fanatics listings and sales, and `COMPSAPI_KEY` for eBay sales. The free CompsAPI plan is shared: 78 lookups a month for this, 20 for the paper bot.
 
+## eBay deals (off until approved)
+
+`ebay.py` checks eBay Buy It Now for the same cards, through eBay's official Browse API. eBay must approve you for live use first. Then add your production keys as the secrets `EBAY_CLIENT_ID` and `EBAY_CLIENT_SECRET`, and it starts with the next scan. It only looks at graded cards from US sellers with at least 100 ratings and 98% positive feedback, and counts listed shipping in the price.
+
 ## Settings
 
 Edit `config.json`. `min_margin` of 0.08 means 8% profit after fees. `bot.py` lists every setting.

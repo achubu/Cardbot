@@ -20,6 +20,7 @@ import urllib.parse
 import zoneinfo
 
 from bot import Api, ApiError
+import ebay
 
 # What to look for. Every word in "need" must be in the title.
 WATCHES = [
@@ -162,6 +163,9 @@ def money(x):
 
 
 class Watcher:
+    list_api, words = LIST_API, staticmethod(tokens)
+    ebay = None  # set in main() once the eBay keys exist
+
     def __init__(self, state, fetch, s=SETTINGS, clock=time.time, log=print):
         self.state, self.fetch, self.s, self.now, self.log = state, fetch, s, clock, log
         for k, v in (("last_scan", 0), ("calls", []), ("credits", []), ("worth", {}),
@@ -181,7 +185,7 @@ class Watcher:
         now = datetime.datetime.fromtimestamp(self.now(), datetime.timezone.utc)
         end = (now.replace(day=1) + datetime.timedelta(days=32)).replace(day=1)
         scans = max(1, (end - now).days * len(self.s["scan_hours"]))
-        spare = self.left(kind) - (2 * len(WATCHES) * scans if kind == "credits" else 0)
+        spare = self.left(kind) - ((4 if self.ebay else 2) * len(WATCHES) * scans if kind == "credits" else 0)
         most = self.s["lookups_per_scan" if kind == "calls" else "sale_checks_per_scan"]
         return min(most, max(1, 2 * -(-spare // scans)))
 
@@ -291,18 +295,26 @@ class Watcher:
             "ts": self.now(), "fanatics": self.middle(sales), "fanatics_n": len(sales),
             "ebay": None, "ebay_n": None}
 
-    def check_ebay(self, x):
+    def ebay_value(self, x):
+        """(typical eBay sale price or None, number of matching sales)."""
         query, same = self.matching(x)
         items = self.call("calls", SALES_API, q=query, grader=x["grader"],
                           grade=x["grade"], days=90) if query else []
         sales = [(str(i.get("last_sold") or ""), money(i.get("price"))) for i in items
                  if money(i.get("price")) and same(str(i.get("title") or ""))]
+        return self.middle(sales), len(sales)
+
+    def check_ebay(self, x):
         v = self.state["worth"][self.card_id(x)]
-        v["ebay"], v["ebay_n"] = self.middle(sales), len(sales)
+        v["ebay"], v["ebay_n"] = self.ebay_value(x)
 
     # ------------------------------------------------------------------- deals
     def cheap(self, x):
         return 0 < x["price"] <= self.s["check_ratio"] * x["guide"]
+
+    def good(self, price, value):
+        return (price <= (1 - self.s["discount"]) * value
+                and value - price >= self.s["min_saving"])
 
     def verdict(self, x):
         """(value, note) if this is a great buy, else None."""
@@ -311,8 +323,7 @@ class Watcher:
         if not values:
             return None
         value = min(values)  # both must agree that it is cheap
-        if (x["price"] > (1 - self.s["discount"]) * value
-                or value - x["price"] < self.s["min_saving"]):
+        if not self.good(x["price"], value):
             return None
         note = [f"{name} about ${v[k]:,.0f} from {v[k + '_n']} sales"
                 for k, name in (("fanatics", "Fanatics"), ("ebay", "eBay")) if v[k]]
@@ -398,22 +409,27 @@ class Watcher:
         return ("\n\n".join(parts) +
                 "\n\nBefore tax and shipping. Check the card and version before you buy.")
 
-    def alert(self, deals, post, user):
+    def alert(self, deals, post, user, ebay_deals=()):
         number = self.state.get("issue")
-        if deals:
-            body = {"body": f"@{user}\n\n{self.message(deals)}"}
+        text_of_deals = "\n\n".join(
+            ([self.ebay.message(ebay_deals)] if ebay_deals else [])
+            + ([self.message(deals)] if deals else []))
+        if text_of_deals:
+            body = {"body": f"@{user}\n\n{text_of_deals}"}
             if not (number and post(f"/issues/{number}/comments", body)):
                 number = None
         if not number:
             text = ("Deal alerts are on. Great prices on Fanatics Collect Buy Now will be "
                     "posted here for: " + "; ".join(w["name"] for w in WATCHES) + ".")
             made = post("/issues", {"title": "Fanatics deal alerts", "body": f"@{user}\n\n{text}"
-                                    + (f"\n\n{self.message(deals)}" if deals else "")})
+                                    + (f"\n\n{text_of_deals}" if text_of_deals else "")})
             if not made:
                 raise ApiError("GitHub would not create the alerts thread")
             self.state["issue"] = made["number"]
         for x, *_ in deals:
             self.state["sent"][x["id"]] = {"price": x["price"], "ts": self.now()}
+        for d in ebay_deals:
+            self.state["ebay_sent"][d["id"]] = self.now()
 
 
 def main():
@@ -443,12 +459,30 @@ def main():
             {"Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}"})
 
     w = Watcher(state, fetch)
+    app = [os.environ.get(k, "").strip() for k in ("EBAY_CLIENT_ID", "EBAY_CLIENT_SECRET")]
+    if all(app):
+        site, token = Api("https://api.ebay.com", 1), []
+
+        def search(query):
+            if not token:
+                token.append(ebay.login(site.send, *app))
+            return site.send(f"{ebay.SEARCH_URL}?{urllib.parse.urlencode(query)}", "eBay search",
+                             headers={"Authorization": f"Bearer {token[0]}",
+                                      "X-EBAY-C-MARKETPLACE-ID": "EBAY_US"})
+        w.ebay = ebay.EbayScan(
+            w, WATCHES, lambda watch, sale, listing: (
+                same_card(sale, listing) if watch["need"] == ["charizard"]
+                else same_game_card(watch, sale, listing)), search)
     try:
         if sys.argv[1] == "preview":
             for x, value, note in w.scan():
                 print(f"  WOULD ALERT ${x['price']:,.0f} vs ${value:,.0f} {x['title']} ({note})")
+            for d in w.ebay.scan() if w.ebay else ():
+                print(f"  WOULD ALERT eBay ${d['cost']:,.0f} vs ${d['value']:,.0f} {d['title']}")
         elif w.due():
-            w.alert(w.scan(), post, os.environ["GITHUB_REPOSITORY"].split("/")[0])
+            deals = w.scan()
+            w.alert(deals, post, os.environ["GITHUB_REPOSITORY"].split("/")[0],
+                    w.ebay.scan() if w.ebay else ())
         else:
             print("No scan due yet")
     finally:  # always keep the lookup counts, even after an error
