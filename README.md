@@ -34,9 +34,9 @@ Each pretend buy or sale is posted to the **Card bot alerts** issue, and GitHub 
 - Charizard from 2016 or earlier, over $20
 - Dragon Ball Fusion World, Gundam TCG, Riftbound, and One Piece (Luffy or Nami), between $10 and $100
 
-It posts to the **Fanatics deal alerts** issue when a price is at least 25% under recent eBay sales of the same card and grade. If eBay has too few sales, it can fall back to Fanatics' own guide price, and says so. It never buys. Edit `WATCHES` in the file to change what it looks for.
+It posts to the **Fanatics deal alerts** issue when a price is at least 25% and $5 under recent real sales of the same card and grade. It checks past Fanatics Collect sales first (adding the 20% premium to auction prices), then eBay, and uses the lower value. It never buys. Edit `WATCHES` in the file to change what it looks for.
 
-It needs two secrets: `CRAWLORA_KEY` for listings and `COMPSAPI_KEY` for eBay sales. The free CompsAPI plan is shared: 78 lookups a month for this, 20 for the paper bot.
+It needs two secrets: `CRAWLORA_KEY` for Fanatics listings and sales, and `COMPSAPI_KEY` for eBay sales. The free CompsAPI plan is shared: 78 lookups a month for this, 20 for the paper bot.
 
 ## Settings
 

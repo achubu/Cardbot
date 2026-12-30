@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Watches Fanatics Collect Buy Now for graded cards you care about (see WATCHES)
-and alerts you when one is well under its recent eBay sale prices.
+and alerts you when one is well under what it has really been selling for, on both
+Fanatics Collect and eBay.
 
-It never buys. Listings come from Crawlora and eBay sales from CompsAPI. It does
-not use your Fanatics account.
+It never buys. Fanatics listings and past sales come from Crawlora, and eBay sales
+from CompsAPI. It does not use your Fanatics account.
 
   python3 charizard.py scan      scan if one is due, and send alerts
   python3 charizard.py preview   scan now and print values, without alerts
@@ -37,11 +38,15 @@ WATCHES = [
 ]
 SETTINGS = {
     "discount": 0.25,         # alert when at least this far under value
-    "check_ratio": 0.85,      # check eBay when price / Fanatics guide is below this
-    "min_sales": 4,           # matching eBay sales needed to value a card
+    "min_saving": 5,          # and at least this many dollars under
+    "check_ratio": 0.85,      # look closer when price / Fanatics guide is below this
+    "min_sales": 4,           # matching sales needed to value a card
+    "sales_days": 120,        # how far back Fanatics sales count
+    "buyer_premium": 0.20,    # paid on top of the winning bid in Fanatics auctions
     "scan_hours": [8, 20],    # two scans a day, from these Eastern hours
     "value_days": 14,         # look a card's value up again after this
     "alerts_per_scan": 10,
+    "sale_checks_per_scan": 30,  # most Fanatics past-sale lookups in one scan
     "lookups_per_scan": 6,    # most eBay lookups in one scan
     "lookups_per_month": 78,  # of the 100 on the free plan; bot.py has the rest
     "credits_per_month": 1800,  # of Crawlora's 2,000 on the free plan
@@ -159,7 +164,7 @@ def money(x):
 class Watcher:
     def __init__(self, state, fetch, s=SETTINGS, clock=time.time, log=print):
         self.state, self.fetch, self.s, self.now, self.log = state, fetch, s, clock, log
-        for k, v in (("last_scan", 0), ("calls", []), ("credits", []), ("priced", {}),
+        for k, v in (("last_scan", 0), ("calls", []), ("credits", []), ("worth", {}),
                      ("sent", {})):
             state.setdefault(k, v)
 
@@ -171,12 +176,14 @@ class Watcher:
         limit = {"calls": "lookups_per_month", "credits": "credits_per_month"}[kind]
         return self.s[limit] - len(self.state[kind])
 
-    def allowance(self):
-        """Spread the month's eBay lookups over the scans that are left."""
+    def allowance(self, kind):
+        """Spread the month's free lookups over the scans that are left."""
         now = datetime.datetime.fromtimestamp(self.now(), datetime.timezone.utc)
         end = (now.replace(day=1) + datetime.timedelta(days=32)).replace(day=1)
         scans = max(1, (end - now).days * len(self.s["scan_hours"]))
-        return min(self.s["lookups_per_scan"], max(1, 2 * -(-self.left("calls") // scans)))
+        spare = self.left(kind) - (2 * len(WATCHES) * scans if kind == "credits" else 0)
+        most = self.s["lookups_per_scan" if kind == "calls" else "sale_checks_per_scan"]
+        return min(most, max(1, 2 * -(-spare // scans)))
 
     def call(self, kind, url, **query):
         if self.left(kind) <= 0:
@@ -217,6 +224,7 @@ class Watcher:
         guide = float(extra.get("value") or 0) if extra.get("guidePriceRatio") else 0.0
         return {"id": str(x["id"]), "title": title, "url": x["url"], "price": price,
                 "grader": grader, "grade": grade, "guide": guide,
+                "site_grade": x["grade"],
                 "sure": int(extra.get("confidenceValue") or 0),
                 "offers": bool(x.get("allow_offers")), "watch": watch["name"]}
 
@@ -236,37 +244,58 @@ class Watcher:
                     found[row["id"]] = row
         return list(found.values())
 
-    # ---------------------------------------------------------------- eBay side
+    # ------------------------------------------------------------- what it is worth
     def card_id(self, x):
         return " ".join(sorted(tokens(x["title"]))) + f"|{x['grader']}|{x['grade']}"
 
     def known(self, x):
-        v = self.state["priced"].get(self.card_id(x))
+        v = self.state["worth"].get(self.card_id(x))
         return v if v and v["ts"] > self.now() - self.s["value_days"] * 86400 else None
 
-    def value(self, x):
-        """Look up eBay sales of the same card and grade."""
+    def matching(self, x):
+        """(search text, a test for whether another title is the same card)."""
         watch = next(w for w in WATCHES if w["name"] == x["watch"])
-        game = watch["need"] != ["charizard"]
-        query = game_search(watch, x["title"]) if game else search_text(x["title"])
+        if watch["need"] == ["charizard"]:
+            return search_text(x["title"]), lambda t: same_card(x["title"], t)
+        return game_search(watch, x["title"]), lambda t: same_game_card(watch, x["title"], t)
+
+    def middle(self, sales):
+        """A careful typical price from (date, price) pairs, or None if too few."""
+        prices = [p for _, p in sorted(sales, reverse=True)]
+        if len(prices) < self.s["min_sales"]:
+            return None
+        # Falling price? Trust the newest three over the older ones.
+        return round(min(statistics.median(prices), statistics.median(prices[:3])), 2)
+
+    def check_fanatics(self, x):
+        """Value the card from its real past sales on Fanatics Collect."""
+        query, same = self.matching(x)
+        rows = self.call("credits", LIST_API, q=query, status="SOLD",
+                         grading_service=x["grader"], min_grade=x["site_grade"],
+                         max_grade=x["site_grade"], sort="latest_sale_date",
+                         per_page=100, page=1) if query else []
+        sales = []
+        for i in rows:
+            title = str(i.get("title") or "")
+            sold = float((i.get("extras") or {}).get("soldDate") or 0)
+            price = money(i.get("current_price")) or money(i.get("asking_price"))
+            m = re.search(rf"\b{x['grader']}\s+(\d+(?:\.\d)?)\b", title, re.I)
+            if (price and same(title) and (not m or f"{float(m[1]):g}" == x["grade"])
+                    and sold > self.now() - self.s["sales_days"] * 86400):
+                auction = i.get("marketplace") != "FIXED"
+                sales.append((sold, price * (1 + self.s["buyer_premium"] * auction)))
+        self.state["worth"][self.card_id(x)] = {
+            "ts": self.now(), "fanatics": self.middle(sales), "fanatics_n": len(sales),
+            "ebay": None, "ebay_n": None}
+
+    def check_ebay(self, x):
+        query, same = self.matching(x)
         items = self.call("calls", SALES_API, q=query, grader=x["grader"],
                           grade=x["grade"], days=90) if query else []
-        sales = []
-        for i in items:
-            title = str(i.get("title") or "")
-            if money(i.get("price")) and (same_game_card(watch, x["title"], title) if game
-                                          else same_card(x["title"], title)):
-                sales.append((str(i.get("last_sold") or ""), money(i["price"])))
-        sales.sort(reverse=True)
-        prices = [p for _, p in sales]
-        out = {"n": len(sales), "seen": len(items), "ts": self.now(), "value": None,
-               "rough": round(statistics.median(prices), 2) if prices else None}
-        if len(prices) >= self.s["min_sales"]:
-            # Falling price? Trust the newest three over the older ones.
-            out["value"] = round(min(statistics.median(prices),
-                                     statistics.median(prices[:3])), 2)
-        self.state["priced"][self.card_id(x)] = out
-        return out
+        sales = [(str(i.get("last_sold") or ""), money(i.get("price"))) for i in items
+                 if money(i.get("price")) and same(str(i.get("title") or ""))]
+        v = self.state["worth"][self.card_id(x)]
+        v["ebay"], v["ebay_n"] = self.middle(sales), len(sales)
 
     # ------------------------------------------------------------------- deals
     def cheap(self, x):
@@ -274,19 +303,20 @@ class Watcher:
 
     def verdict(self, x):
         """(value, note) if this is a great buy, else None."""
-        v, keep = self.known(x), 1 - self.s["discount"]
-        if not v:
+        v = self.known(x)
+        values = [v[k] for k in ("fanatics", "ebay") if v[k]] if v else []
+        if not values:
             return None
-        if v["value"]:
-            return ((v["value"], f"eBay, from {v['n']} matching sales")
-                    if x["price"] <= keep * v["value"] else None)
-        # Too few eBay sales: only trust a well-supported Fanatics guide price,
-        # and only if the few eBay sales we did find do not disagree.
-        if (x["sure"] >= 3 and 0 < x["price"] <= keep * x["guide"]
-                and (not v["rough"] or x["price"] <= 0.85 * v["rough"])):
-            return x["guide"], (f"Fanatics' guide only, since eBay had {v['n']} matching "
-                                "sales. Check this one yourself")
-        return None
+        value = min(values)  # both must agree that it is cheap
+        if (x["price"] > (1 - self.s["discount"]) * value
+                or value - x["price"] < self.s["min_saving"]):
+            return None
+        note = [f"{name} about ${v[k]:,.0f} from {v[k + '_n']} sales"
+                for k, name in (("fanatics", "Fanatics"), ("ebay", "eBay")) if v[k]]
+        if not v["ebay"]:
+            note.append("too few eBay sales to compare" if v["ebay_n"] is not None
+                        else "eBay not checked")
+        return value, ", ".join(note)
 
     def scan(self):
         s, found, worked = self.s, {}, 0
@@ -304,28 +334,37 @@ class Watcher:
         if not worked:
             raise ApiError("no search worked, will retry")
         now = self.now()
-        self.state["priced"] = {k: v for k, v in self.state["priced"].items()
+        self.state["worth"] = {k: v for k, v in self.state["worth"].items()
                                 if v["ts"] > now - s["value_days"] * 86400}
         self.state["sent"] = {k: v for k, v in self.state["sent"].items()
                               if v["ts"] > now - 90 * 86400}
 
-        # eBay lookups are limited, so check the likeliest bargains first.
-        queue = [x for x in found.values() if self.cheap(x) and not self.known(x)]
-        queue.sort(key=lambda x: (x["sure"] < 3, x["price"] / x["guide"]))
-        budget = self.allowance()
-        for x in queue:
-            if budget <= 0 or self.known(x):
-                continue
-            budget -= 1
-            try:
-                v = self.value(x)
-            except ApiError as e:
-                self.log(f"  could not value a card: {e}")
-                break
-            worth = f"${v['value']:,.0f}" if v["value"] else "unknown"
-            self.log(f"  {x['title']}: ${x['price']:,.0f}, eBay value {worth} from {v['n']} "
-                     f"matching sales of {v['seen']} (guide ${x['guide']:,.0f}, "
-                     f"confidence {x['sure']})")
+        # Lookups are limited, so check the likeliest bargains first.
+        cheap = sorted((x for x in found.values() if self.cheap(x)),
+                       key=lambda x: (x["sure"] < 3, x["price"] / x["guide"]))
+
+        def check(kind, look, wanted):
+            budget = self.allowance(kind)
+            for x in wanted:
+                if budget <= 0:
+                    break
+                if look == self.check_fanatics and self.known(x):
+                    continue  # another copy of the same card was just checked
+                if look == self.check_ebay and self.known(x)["ebay_n"] is not None:
+                    continue
+                budget -= 1
+                try:
+                    look(x)
+                except ApiError as e:
+                    self.log(f"  a price check failed: {e}")
+                    break
+
+        check("credits", self.check_fanatics, cheap)
+        # eBay is the scarcer one: confirm likely deals, then cards Fanatics lacks.
+        hits = [x for x in found.values() if self.verdict(x)]
+        gaps = [x for x in cheap if self.known(x) and not self.known(x)["fanatics"]
+                and x["sure"] >= 3]
+        check("calls", self.check_ebay, hits + gaps)
         deals = []
         for x in found.values():
             good, sent = self.verdict(x), self.state["sent"].get(x["id"])
@@ -334,7 +373,7 @@ class Watcher:
         deals.sort(key=lambda d: d[0]["price"] / d[1])
         self.state["last_scan"] = now
         self.log(f"{len(found)} cards checked, {len(deals)} great buys, "
-                 f"{sum(not self.known(x) for x in queue)} waiting for an eBay check. "
+                 f"{sum(not self.known(x) for x in cheap)} waiting for a price check. "
                  f"Left this month: {self.left('calls')} eBay lookups, "
                  f"{self.left('credits')} credits")
         return deals[:s["alerts_per_scan"]]
