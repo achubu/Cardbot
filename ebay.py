@@ -83,7 +83,7 @@ class EbayScan:
         self.w.state["book"] = {k: v for k, v in self.w.state["book"].items() if v[5] > oldest}
         cards = {}
         for name, title, grader, grade, price, sold in self.w.state["book"].values():
-            key = (name, grader, grade, " ".join(sorted(self.w.words(title))))
+            key = (name, self.w.pool(grader, grade), grade, self.w.identity(title))
             cards.setdefault(key, [title, []])[1].append((sold, price))
         out = {}
         for (name, grader, grade, _), (title, sales) in cards.items():
@@ -139,7 +139,7 @@ class EbayScan:
                 for x in self.listings(watch):
                     rows += 1
                     grader, grade = grade_of(x["title"])
-                    fits = [c for c in book.get((watch["name"], grader, grade), [])
+                    fits = [c for c in book.get((watch["name"], w.pool(grader, grade), grade), [])
                             if self.same(watch, c[0], x["title"])]
                     if not fits:
                         continue

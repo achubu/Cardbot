@@ -162,6 +162,20 @@ def money(x):
         return 0.0
 
 
+CONDITION = {"gem", "mint", "mt", "nm", "nrmt", "exmt", "vg", "vgex", "good", "gd", "pr",
+             "fr", "poor", "fair", "excellent", "very", "near"}
+
+
+def identity(title):
+    """The words that say which card it is, without the grade's description."""
+    return " ".join(sorted(tokens(title) - CONDITION))
+
+
+def pool(grader, grade):
+    """9.5s sell for about the same whoever graded them, so share their sales."""
+    return "ANY" if str(grade) == "9.5" else grader
+
+
 def quality(grader, grade, title):
     """A number for comparing copies of one card: higher is better."""
     score, top = float(grade), tokens(title) & {"pristine", "black"}
@@ -176,6 +190,7 @@ def quality(grader, grade, title):
 
 class Watcher:
     list_api, words = LIST_API, staticmethod(tokens)
+    pool, identity = staticmethod(pool), staticmethod(identity)
     ebay = None  # set in main() once the eBay keys exist
 
     def __init__(self, state, fetch, s=SETTINGS, clock=time.time, log=print):
@@ -265,7 +280,8 @@ class Watcher:
 
     # ------------------------------------------------------------- what it is worth
     def card_id(self, x):
-        return " ".join(sorted(tokens(x["title"]))) + f"|{x['grader']}|{x['grade']}"
+        return identity(x["title"]) + (
+            f"|{pool(x['grader'], x['grade'])}|{x['grade']}")
 
     def known(self, x):
         v = self.state["worth"].get(self.card_id(x))
@@ -289,8 +305,10 @@ class Watcher:
     def check_fanatics(self, x):
         """Value the card from its real past sales on Fanatics Collect."""
         query, same = self.matching(x)
-        rows = self.call("credits", LIST_API, q=query, status="SOLD",
-                         grading_service=x["grader"], min_grade=x["site_grade"],
+        shared = pool(x["grader"], x["grade"]) == "ANY"
+        only = {} if shared else {"grading_service": x["grader"]}
+        label = r"(?:CGC|BGS|SGC)" if shared else x["grader"]
+        rows = self.call("credits", LIST_API, q=query, status="SOLD", **only, min_grade=x["site_grade"],
                          max_grade=x["site_grade"], sort="latest_sale_date",
                          per_page=100, page=1) if query else []
         sales = []
@@ -298,8 +316,8 @@ class Watcher:
             title = str(i.get("title") or "")
             sold = float((i.get("extras") or {}).get("soldDate") or 0)
             price = money(i.get("current_price")) or money(i.get("asking_price"))
-            m = re.search(rf"\b{x['grader']}\s+(\d+(?:\.\d)?)\b", title, re.I)
-            if (price and same(title) and (not m or f"{float(m[1]):g}" == x["grade"])
+            m = re.search(rf"\b{label}\s+(\d+(?:\.\d)?)\b", title, re.I)
+            if (price and same(title) and (m or not shared) and (not m or f"{float(m[1]):g}" == x["grade"])
                     and sold > self.now() - self.s["sales_days"] * 86400):
                 auction = i.get("marketplace") != "FIXED"
                 sales.append((sold, price * (1 + self.s["buyer_premium"] * auction)))
