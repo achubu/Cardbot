@@ -38,9 +38,12 @@ function find(c){
   return out.sort((a,b)=>b.score-a.score).slice(0,6);
 }
 const best=h=>h[0]&&h[0].num&&!h[0].off.length&&h[0].score>=2.4?h[0].p:null;
+/* Sales from PSA's cert page, for cards that have few others. PSA files them by card and grade. */
+const psaSales=c=>(c.sales||[]).map(x=>[x[0],x[1],x[2]||'eBay']);
 function worth(c){
   if(c.manual!=null)return{v:c.manual,why:'Your own value'};
   const m=c.match&&(byKey.get(c.match)||c.last),w=byCard.get(c.id),p=w&&(!m||w.n>=m.n)?w:m;
+  const h=(!p||p.n<3)?psaSales(c):[];if(h.length>(p?p.n:0))return{v:mid(h.map(x=>x[1])),why:(h.length===1?'1 sale':h.length+' sales')+' from PSA, last '+new Date(h[h.length-1][0]*864e5).toISOString().slice(0,10),p:{h,n:h.length,s:'eBay'}};
   return p?{v:p.v,why:(p.n===1?'1 sale':p.n+' sales')+', last '+p.d,p}:null;
 }
 /* Cards that came from the eBay shop count as listed until you say otherwise. */
@@ -140,7 +143,7 @@ $('f').onsubmit=async e=>{e.preventDefault();
   if(dup&&$('save').dataset.ok!==c.cert){$('dn').replaceChildren(el('p','You already saved cert '+c.cert+'. Tap save again to keep both.','warn'));$('save').dataset.ok=c.cert;$('dlg').scrollTop=0;return}
   const wait=!(cur&&cur.id)&&c.cert&&cards.find(x=>x.pending&&x.cert===c.cert&&x.grader===c.grader);if(wait)cur={...wait};
   const id=cur&&cur.id||Date.now().toString(36)+Math.random().toString(36).slice(2,7);
-  const same=cur&&cur.cert===c.cert&&cur.grader===c.grader,d={...(same&&cur.psa&&cur.grade===c.grade?{psa:cur.psa}:{}),...(same&&cur.pop?{pop:cur.pop}:{}),...(cur&&cur.log?{log:cur.log}:{}),...c,match:chosen,last:p?{v:p.v,n:p.n,d:p.d}:chosen&&cur&&cur.last||null,added:cur&&cur.id?cur.added||'':new Date().toISOString()};
+  const same=cur&&cur.cert===c.cert&&cur.grader===c.grader,d={...(same&&cur.psa&&cur.grade===c.grade?{psa:cur.psa}:{}),...(same&&cur.pop?{pop:cur.pop}:{}),...(same&&cur.sales&&cur.grade===c.grade?{sales:cur.sales,read:cur.read}:{}),...(cur&&cur.log?{log:cur.log}:{}),...c,match:chosen,last:p?{v:p.v,n:p.n,d:p.d}:chosen&&cur&&cur.last||null,added:cur&&cur.id?cur.added||'':new Date().toISOString()};
   $('save').disabled=true;
   try{await db.doc('cards/'+id).set(d);say('Saved '+c.name+'.');next()}catch(x){$('dn').replaceChildren(el('p','That did not save. Check your connection and try again.','warn'));$('dlg').scrollTop=0}
   $('save').disabled=false;
