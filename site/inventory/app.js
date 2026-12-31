@@ -51,6 +51,10 @@ const onEbay=c=>c.listed??/^ebay-\d+$/.test(c.id||'');
 const link=c=>!onEbay(c)?'':c.url||(/^ebay-\d+$/.test(c.id||'')?'https://www.ebay.com/itm/'+c.id.slice(5):'');
 const certUrl=c=>!c.cert?'':c.grader==='PSA'?'https://www.psacard.com/cert/'+c.cert:c.grader==='CGC'?'https://www.cgccards.com/certlookup/'+c.cert+'/':c.grader==='BGS'?'https://www.beckett.com/grading/card-lookup?item_type=BGS&item_id='+c.cert:'';
 const SAFE=/^https:\/\/www\.(ebay|psacard|cgccards|beckett)\.com\//;
+/* Ready-made searches the owner can open: sold items on eBay, and the card on PriceCharting. */
+function searches(c,g){if(!c.name||/ cert \d+$/.test(c.name))return[];const no=String(c.number||'').split('/')[0],raw=c.grader==='Raw',who=g||(raw?'':c.grader+' '+(c.grade==='Authentic'?'Authentic':(c.pristine?'Pristine ':'')+c.grade)),ja=c.lang&&!['English','Other'].includes(c.lang)?c.lang:'';
+  const words=[c.name.replace(/[^\p{L}\p{N}.' -]/gu,' '),no,ja,who].filter(Boolean).join(' ').replace(/\s+/g,' ').trim(),set=String(c.set||'').replace(/^Pokemon /,'').split(' ').slice(0,3).join(' ');
+  return[['eBay sold listings','https://www.ebay.com/sch/i.html?_nkw='+encodeURIComponent(words)+'&LH_Sold=1&LH_Complete=1&_sop=13'],['PriceCharting','https://www.pricecharting.com/search-products?type=prices&q='+encodeURIComponent([c.name,set,no].filter(Boolean).join(' '))]]}
 /* The eBay listing if there is one, otherwise the grader's page for the cert. */
 function jump(c){const e=link(c),u=e||certUrl(c);if(!SAFE.test(u))return null;const a=el('a',e?'View eBay listing':'View cert at '+c.grader,'jump');a.href=u;a.target='_blank';a.rel='noopener';a.setAttribute('aria-label',a.textContent+' for '+c.name);return a}
 const nice=t=>t.replace(/\b[a-z]/g,m=>m.toUpperCase()).replace(/\b(Gx|Ex|Vmax|Vstar|Svp|Sr|Lr|Sv\d*)\b/g,m=>m.toUpperCase());
@@ -226,6 +230,7 @@ function plot(){
   const few=P.length<3&&NB.length,pick=few?other.filter(o=>NB.some(p=>p.g===o.g)).sort((a,b)=>b.n-a.n).slice(0,3).sort((a,b)=>other.indexOf(a)-other.indexOf(b)):[];
   const sets=few?pick.map((o,i)=>({n:o.g,c:'var(--c'+(i+1)+')',P:NB.filter(p=>p.g===o.g)})):P.length?[{n:focus||mine,c:'var(--c1)',P}]:[];if(few&&P.length)sets.push({n:'Yours: '+mine,c:'var(--ink)',P});
   const W=svg.clientWidth||340,H=svg.clientHeight||260,L=52,R=few?14:20,T=18,B=30,every=sets.flatMap(s=>s.P.map(p=>({...p,n:s.n,c:s.c}))).sort((a,b)=>a.d-b.d),V=every.map(p=>p.v).sort((a,b)=>a-b);
+  $('go').replaceChildren(...searches(c,focus).map(([t,u])=>{const a=el('a',t,'btn');a.href=u;a.target='_blank';a.rel='noopener';return a}));$('gow').hidden=!$('go').children.length;
   svg.replaceChildren();svg.setAttribute('viewBox',`0 0 ${W} ${H}`);const add=draws(svg);
   /* A few freak sales must not squash everything else: they are marked at the top edge. */
   const q9=V[Math.floor(V.length*.94)]||0,cap=V.length>11&&V[V.length-1]>q9*1.5?q9*1.12:Infinity,big=Math.max(0,...V.filter(v=>v<=cap)),far=big&&lines.ask!=null&&lines.ask>big*1.8;
