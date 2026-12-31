@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>My inventory</title>
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self' https://api.github.com; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data:; media-src 'self' blob: mediastream:; base-uri 'none'; form-action 'none'">
+<style>
+@font-face{font-family:Barlow;font-weight:400;font-display:swap;src:url(vendor/b400.woff2)}
+@font-face{font-family:Barlow;font-weight:500;font-display:swap;src:url(vendor/b500.woff2)}
+@font-face{font-family:Barlow;font-weight:600;font-display:swap;src:url(vendor/b600.woff2)}
+@font-face{font-family:'Barlow Condensed';font-weight:600;font-display:swap;src:url(vendor/c600.woff2)}
+@font-face{font-family:'Barlow Condensed';font-weight:700;font-display:swap;src:url(vendor/c700.woff2)}
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0b1026);--ink:light-dark(#0d1433,#eef1ff);--mute:light-dark(#525a7a,#a9b1d6);--line:light-dark(#d5d9ea,#2a3260);--band:#1238d8;--sun:#ffd21f;--panel:light-dark(#f1f3fc,#151c40);--up:light-dark(#0b7a3b,#6fdc9d);--down:light-dark(#b3261e,#ff9d94)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,system-ui,sans-serif;overflow-x:clip}
+h1,h2,.big{font-family:"Barlow Condensed",Barlow,sans-serif;line-height:1.05;margin:0}
+.wrap{max-width:860px;margin:auto;padding-inline:16px}
+header{background:var(--band);color:#fff;padding-block:22px 26px}
+h1{font-size:1.5rem;font-weight:600}
+.big{font-size:clamp(3.4rem,17vw,5.5rem);font-weight:700;margin-top:10px;font-variant-numeric:tabular-nums}
+header p{margin:4px 0 0}
+.acts{display:flex;flex-wrap:wrap;gap:10px;margin-top:20px}
+button,.btn{font:600 1rem Barlow,system-ui,sans-serif;min-height:48px;padding:0 18px;border:0;border-radius:8px;background:var(--panel);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.main{background:var(--sun);color:#0d1433}
+header .second{background:#0c29a6;color:#fff}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible,.btn:focus-within{outline:3px solid var(--sun);outline-offset:2px;box-shadow:0 0 0 2px var(--ink)}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+input,select{font:16px Barlow,system-ui,sans-serif;min-height:46px;width:100%;padding:0 12px;border:1px solid var(--mute);border-radius:8px;background:var(--bg);color:var(--ink)}
+#status{padding:12px 16px;background:var(--sun);color:#0d1433;font-weight:500}
+.tools{display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:10px;margin-block:20px 6px}
+ul{list-style:none;margin:0;padding:0}
+#list li{border-bottom:1px solid var(--line)}
+.card{width:100%;display:grid;grid-template-columns:58px minmax(0,1fr) auto;gap:14px;text-align:start;align-items:center;background:none;border-radius:0;padding:14px 0;font-weight:400}
+.slab{border-radius:6px;border:2px solid var(--line);background:var(--panel);text-align:center;overflow:hidden;font-size:.8125rem;font-weight:600;line-height:1.5}
+.slab b{display:block;font:700 1.55rem/1.35 "Barlow Condensed",sans-serif;color:var(--ink)}
+.slab span{display:block;color:#fff;background:#4a5170}
+.PSA span{background:#c8102e}.CGC span{background:#0a5fb4}.BGS span{background:#1c1c1c}
+.nm{font-weight:600;overflow-wrap:anywhere}
+small{display:block;color:var(--mute);font-size:.875rem}
+.val{text-align:end;font-weight:600;font-variant-numeric:tabular-nums}
+.up{color:var(--up)}.down{color:var(--down)}
+.empty{padding:44px 0 60px;max-width:34em}
+.empty h2{font-size:2rem;margin-bottom:8px}
+footer{padding-block:24px 48px;color:var(--mute);font-size:.875rem}
+dialog{width:min(560px,100%);max-width:100%;max-height:100dvh;margin:auto;border:0;border-radius:14px;padding:20px 16px;background:var(--bg);color:var(--ink);overflow:auto}
+dialog::backdrop{background:#0009}
+dialog h2{font-size:1.7rem;margin-bottom:6px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-block:14px}
+.full{grid-column:1/-1}
+label{display:block;font-weight:500;font-size:.9375rem}label input,label select{margin-top:4px}
+.check{display:flex;align-items:center;gap:10px;min-height:44px}.check input{width:22px;min-height:22px;margin:0}
+.pick{display:flex;gap:10px;padding:12px 0;border-bottom:1px solid var(--line);align-items:start}.pick input{width:20px;min-height:20px;margin:3px 0 0;flex:none}
+.pick>span{flex:1;overflow-wrap:anywhere;font-weight:400}.pick b{white-space:nowrap}
+.warn{color:var(--down)}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}.row .main{flex:1}
+.item{display:grid;grid-template-columns:minmax(0,1fr) 48px;align-items:center;gap:6px}
+.chart{width:48px;padding:0}.chart svg{width:24px;height:24px}
+#cd{width:min(920px,100%);height:min(720px,100dvh)}
+#plot{width:100%;height:clamp(240px,46vh,380px);display:block;margin-top:8px}
+#plot text{fill:var(--mute);font:500 13px Barlow,system-ui,sans-serif}
+#cn2 .nm,#cp .nm{margin-top:20px}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:.875rem;color:var(--mute)}.key i{display:inline-block;width:12px;height:12px;border-radius:50%;margin-inline-end:6px;vertical-align:-1px}
+.seg{display:flex;gap:8px;margin-top:12px}.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+textarea{font:16px Barlow,system-ui,sans-serif;width:100%;min-height:110px;padding:10px 12px;border:1px solid var(--mute);border-radius:8px;background:var(--bg);color:var(--ink)}
+.log{display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) auto;gap:10px;align-items:end}
+body.locked>:not(#lock){display:none!important}
+#lock{min-height:100dvh;background:var(--band);color:#fff;padding:9vh 16px 40px}#lock>div{max-width:440px;margin:auto}
+#lock h1{font:700 clamp(3rem,15vw,4.4rem)/1 "Barlow Condensed",sans-serif}#lock form{margin-top:22px;display:grid;gap:14px}#lock a{color:inherit}
+#lock input{border:0;min-height:52px}#lock ol{padding-inline-start:1.3em;margin:14px 0}#lock li{margin-bottom:6px}
+#lerr{background:var(--sun);color:#0d1433;padding:10px 12px;border-radius:8px;font-weight:500}
+.quiet{background:none;color:#fff;text-decoration:underline;padding:0;justify-content:start}
+#sd{width:min(620px,100%)}#cam{position:relative;background:#0d1433;border-radius:10px;overflow:hidden;aspect-ratio:4/3;margin-top:12px}#cam video{width:100%;height:100%;object-fit:cover;display:block}
+#cam:after{content:"";position:absolute;inset:27% 5%;border:3px solid var(--sun);border-radius:8px}
+.cr{display:grid;grid-template-columns:92px minmax(0,1fr) 48px;gap:8px;margin-bottom:10px}.cr button{padding:0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body class="locked">
+<section id="lock"><div><h1>My inventory</h1><p id="lmsg">Locked</p><p id="lerr" role="alert" hidden></p>
+<form id="lu" hidden><input type="text" name="username" autocomplete="username" value="My inventory" hidden>
+<label>Password<input id="lpw" type="password" autocomplete="current-password" required></label><button class="main" id="lgo">Unlock</button><button type="button" class="quiet" id="lfg">Set this device up again</button></form>
+<form id="ln" hidden><ol><li><a id="lmk" target="_blank" rel="noopener">Make a key for this device on GitHub</a>. Under Repository access, choose Only select repositories, then Inventory.</li><li>Tap Generate token, copy it, and paste it here.</li><li>Choose a password for this device.</li></ol>
+<input type="text" name="username" autocomplete="username" value="My inventory" hidden>
+<label>Device key<input id="lk" type="password" autocomplete="off" required></label><label>New password, 10 characters or more<input id="l1" type="password" autocomplete="new-password" minlength="10" required></label><label>Password again<input id="l2" type="password" autocomplete="new-password" required></label><button class="main" id="lset">Set up this device</button><small style="color:#fff">The key is stored on this device only, scrambled with your password. A forgotten password cannot be recovered, but you can set the device up again with a new key.</small></form>
+</div></section>
+<header><div class="wrap">
+<h1>My inventory</h1>
+<div class="big" id="total">$0</div>
+<p id="sum">Loading your cards</p>
+<div class="acts">
+<button class="main" id="scanBtn">Scan a slab</button>
+<button class="second" id="byCert">Add by cert number</button>
+<button class="second" id="hand">Type it in</button>
+<button class="second" id="lockBtn">Lock</button>
+</div></div></header>
+<div id="status" role="status" hidden></div>
+<main class="wrap">
+<div class="tools" id="tools" hidden>
+<input id="q" type="search" placeholder="Search cards" aria-label="Search cards">
+<select id="sort" aria-label="Sort cards"><option value="new">Newest first</option><option value="val">Highest value</option><option value="gain">Biggest gain</option><option value="name">Name</option><option value="ask">Highest asking price</option><option value="none">Needs a price</option></select>
+</div>
+<ul id="list"></ul>
+<div class="empty" id="empty" hidden><h2>No cards yet</h2><p>Scan the code or number on a slab. PSA and CGC cards fill in on their own, and you can type in the rest.</p></div>
+<footer><p id="src"></p><button id="csv" hidden>Download spreadsheet</button></footer>
+</main>
+<dialog id="dlg"><form id="f">
+<h2 id="dt">Check this card</h2><div id="dn"></div>
+<div class="grid">
+<label class="full">Card name<input id="name" required autocomplete="off"></label>
+<label class="full">Set<input id="set" autocomplete="off"></label>
+<label>Card number<input id="number" autocomplete="off"></label>
+<label>Year<input id="year" inputmode="numeric" autocomplete="off"></label>
+<label>Graded by<select id="grader"><option>PSA</option><option>CGC</option><option>BGS</option><option>SGC</option><option value="Raw">Not graded</option></select></label>
+<label>Grade<input id="grade" pattern="10|[1-9](\.5)?|Authentic" title="1 to 10, halves allowed, or Authentic"></label>
+<label class="full">Version, if any<input id="variety" placeholder="1st Edition, Alt Art, Pokemon Center" autocomplete="off"></label>
+<label>Language<select id="lang"><option>English</option><option>Japanese</option><option>Chinese</option><option>Korean</option><option>Other</option></select></label>
+<label>Cert number<input id="cert" inputmode="numeric" autocomplete="off"></label>
+<label class="check full" id="prw"><input type="checkbox" id="pristine">Pristine 10</label>
+<label>What you paid<input id="paid" inputmode="decimal" placeholder="Optional"></label>
+<label>Your own value<input id="manual" inputmode="decimal" placeholder="Overrides sales"></label>
+<label class="full">Your asking price<input id="ask" inputmode="decimal" placeholder="If it is for sale"></label>
+</div>
+<div class="nm">Recent sales that match</div><small>Pick the one that is the same version.</small>
+<div id="hits"></div>
+<div class="row"><button class="main" id="save">Save card</button><button type="button" id="cancel">Cancel</button><button type="button" id="del" hidden>Remove</button></div>
+</form></dialog>
+<dialog id="ce"><form id="cf"><h2>Check the cert number</h2><p id="ch"></p><div id="crs"></div><button type="button" id="cmore">Add another</button>
+<div class="row"><button class="main" id="cs">Add to inventory</button><button type="button" id="cx">Cancel</button></div></form></dialog>
+<dialog id="sd"><h2>Scan a slab</h2><p id="sm" role="status" style="margin:0"></p><div id="cam"><video id="vid" playsinline muted></video></div>
+<div class="row"><button class="main" type="button" id="sr">Read printed number</button><label class="btn">Choose photos<input type="file" id="pick" accept="image/*" multiple></label><button type="button" id="sx">Close</button></div></dialog>
+<dialog id="cd"><h2 id="ct"></h2><small id="cu"></small><div class="big" id="cv" style="font-size:3rem"></div><small id="cw"></small>
+<div class="seg" role="group" aria-label="Time range"><button type="button" data-d="30">30 days</button><button type="button" data-d="90">90 days</button><button type="button" data-d="366">1 year</button></div>
+<svg id="plot" role="img" aria-label="Sale prices over time"></svg><div class="key" id="ck"></div><div id="cn2"></div><div id="cp"></div>
+<form id="lf" style="margin-top:18px"><div class="nm">Add a price you saw</div><div class="log"><label>Price<input id="lp" inputmode="decimal" required></label><label>Date<input id="ld" type="date" required></label><button>Add</button></div></form>
+<ul id="ll"></ul><div class="row"><button class="main" type="button" id="cc">Close</button></div></dialog>
+<script src="lock.js"></script>
+<script src="scan.js"></script>
+<script src="app.js"></script>
+</body></html>
