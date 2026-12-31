@@ -46,7 +46,10 @@ function worth(c){
 /* Cards that came from the eBay shop count as listed until you say otherwise. */
 const onEbay=c=>c.listed??/^ebay-\d+$/.test(c.id||'');
 const link=c=>!onEbay(c)?'':c.url||(/^ebay-\d+$/.test(c.id||'')?'https://www.ebay.com/itm/'+c.id.slice(5):'');
-const certUrl=c=>!c.cert?'':c.grader==='PSA'?'https://www.psacard.com/cert/'+c.cert:c.grader==='CGC'?'https://www.cgccards.com/certlookup/'+c.cert+'/':'';
+const certUrl=c=>!c.cert?'':c.grader==='PSA'?'https://www.psacard.com/cert/'+c.cert:c.grader==='CGC'?'https://www.cgccards.com/certlookup/'+c.cert+'/':c.grader==='BGS'?'https://www.beckett.com/grading/card-lookup?item_type=BGS&item_id='+c.cert:'';
+const SAFE=/^https:\/\/www\.(ebay|psacard|cgccards|beckett)\.com\//;
+/* The eBay listing if there is one, otherwise the grader's page for the cert. */
+function jump(c){const e=link(c),u=e||certUrl(c);if(!SAFE.test(u))return null;const a=el('a',e?'View eBay listing':'View cert at '+c.grader,'jump');a.href=u;a.target='_blank';a.rel='noopener';a.setAttribute('aria-label',a.textContent+' for '+c.name);return a}
 const nice=t=>t.replace(/\b[a-z]/g,m=>m.toUpperCase()).replace(/\b(Gx|Ex|Vmax|Vstar|Svp|Sr|Lr|Sv\d*)\b/g,m=>m.toUpperCase());
 
 /* ---- nearby grades and CGC population: shown for comparison, never used as the value ---- */
@@ -101,7 +104,7 @@ function draw(){
     m.append(el('div',c.name+(c.number?' #'+c.number.replace(/^#/,''):''),'nm'),el('small',[c.year,c.set,c.variety,c.pristine?'Pristine':'',c.lang!=='English'?c.lang:''].filter(Boolean).join(', ')));
     const hint=!x&&!c.pending&&find(c).length;m.append(el('small',c.pending?c.note||'Waiting for card details':x?x.why:hint?'Possible match, tap to check':c.grader==='Raw'?'Not graded':'No recorded sales yet'));const nb=nearby(c),pp=pop(c);if(c.psa)m.append(el('small',psaLine(c)));if(pp)m.append(el('small',pp.line));if(onEbay(c))m.append(el('span','On eBay'+(c.ask!=null?', '+usd(c.ask):''),'tag'));else if(c.ask!=null)m.append(el('small','Asking '+usd(c.ask)));
     if(x&&c.paid!=null){const d=x.v-c.paid;v.append(el('small',usd(d,true),d>=0?'up':'down'))}
-    b.append(s,m,v);b.onclick=()=>open(c);const k=el('button',null,'chart');k.setAttribute('aria-label','Price chart for '+c.name);k.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v16h16M8 15l4-5 3 3 5-7"/></svg>';k.onclick=()=>chart(c);li.className='item'+(onEbay(c)?' gold':'');li.append(b,k);if(nb.length){const t=el('div',null,'gs');t.setAttribute('role','group');t.setAttribute('aria-label','Other grades of '+c.name);t.append(...nb.map(o=>tile(c,o)));li.append(t)}return li}));
+    b.append(s,m,v);b.onclick=()=>open(c);const k=el('button',null,'chart');k.setAttribute('aria-label','Price chart for '+c.name);k.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v16h16M8 15l4-5 3 3 5-7"/></svg>';k.onclick=()=>chart(c);li.className='item'+(onEbay(c)?' gold':'');li.append(b,k);const go=jump(c);if(go)li.append(go);if(nb.length){const t=el('div',null,'gs');t.setAttribute('role','group');t.setAttribute('aria-label','Other grades of '+c.name);t.append(...nb.map(o=>tile(c,o)));li.append(t)}return li}));
   if(cards.length&&!rows.length)$('list').append(el('li','No cards to show here.'));
 }
 
@@ -121,7 +124,7 @@ function open(c,note){
   cur=c;touched=!!(c&&c.id);chosen=c&&c.match||null;
   F.forEach(k=>$(k).value=c&&c[k]!=null?c[k]:k==='grader'?'PSA':k==='lang'?'English':'');
   $('pristine').checked=!!(c&&c.pristine);$('listed').checked=!!(c&&onEbay(c));$('urlw').hidden=!$('listed').checked;$('url').value=c?link(c):'';if(c&&c.pending&&/ cert \d+$/.test(c.name))$('name').value='';$('dt').textContent=c&&c.id?'Edit card':'Check this card';$('del').hidden=!(c&&c.id);
-  $('dn').replaceChildren(...(note?[el('p',note,'warn')]:[]));for(const[u,x]of c?[[link(c),'Open the eBay listing'],[certUrl(c),'Look up this cert at '+c.grader]]:[])if(/^https:\/\/www\.(ebay|psacard|cgccards)\.com\//.test(u)){const a=el('a',x);a.href=u;a.target='_blank';a.rel='noopener';a.style.cssText='color:inherit;display:block;padding:8px 0';$('dn').append(a)}hits();
+  $('dn').replaceChildren(...(note?[el('p',note,'warn')]:[]));for(const[u,x]of c?[[link(c),'Open the eBay listing'],[certUrl(c),'Look up this cert at '+c.grader]]:[])if(SAFE.test(u)){const a=el('a',x);a.href=u;a.target='_blank';a.rel='noopener';a.style.cssText='color:inherit;display:block;padding:8px 0';$('dn').append(a)}hits();
   if(!$('dlg').open)$('dlg').showModal();
 }
 const next=()=>{$('dlg').close();cur=null;if(queue.length)open(queue.shift(),'')};
