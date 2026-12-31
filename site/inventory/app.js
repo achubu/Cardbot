@@ -48,7 +48,16 @@ const certUrl=c=>!c.cert?'':c.grader==='PSA'?'https://www.psacard.com/cert/'+c.c
 const nice=t=>t.replace(/\b[a-z]/g,m=>m.toUpperCase()).replace(/\b(Gx|Ex|Vmax|Vstar|Svp|Sr|Lr|Sv\d*)\b/g,m=>m.toUpperCase());
 
 /* ---- nearby grades and CGC population: shown for comparison, never used as the value ---- */
-const nearby=c=>{const m=new Map();for(const[d,v,,g]of(extra.get(c.id)||{}).near||[]){const o=m.get(g)||{g,p:[],d:0};o.p.push(v);o.d=Math.max(o.d,d);m.set(g,o)}const n=o=>parseFloat(o.g.split(' ')[1])+(/Pristine/.test(o.g)?.1:0);return[...m.values()].map(o=>({...o,v:mid(o.p),n:o.p.length})).sort((a,b)=>n(a)-n(b)||a.g.localeCompare(b.g))};
+/* Middle of the 5 latest sales, so an old spike does not hide where prices are now. */
+const recent=a=>mid([...a].sort((x,y)=>x.d-y.d).slice(-5).map(p=>p.v));
+const nearby=c=>{const m=new Map();for(const[d,v,,g]of(extra.get(c.id)||{}).near||[]){const o=m.get(g)||{g,p:[],d:0};o.p.push([d,v]);o.d=Math.max(o.d,d);m.set(g,o)}const n=o=>parseFloat(o.g.split(' ')[1])+(/Pristine/.test(o.g)?.1:0);return[...m.values()].map(o=>({...o,v:recent(o.p.map(([d,v])=>({d,v}))),n:o.p.length})).sort((a,b)=>n(a)-n(b)||a.g.localeCompare(b.g))};
+const nearPts=(c,g)=>((extra.get(c.id)||{}).near||[]).filter(h=>!g||h[3]===g).map(h=>({d:h[0],v:h[1],s:h[2],g:h[3]})).sort((a,b)=>a.d-b.d);
+/* A small chart of one other grade: each sale is a dot, over the past year. */
+function tile(c,o){const b=el('button',null,'gt'),P=nearPts(c,o.g),now=Date.now()/864e5,V=P.map(p=>p.v),lo=Math.min(...V),hi=Math.max(...V),X=d=>3+92*Math.max(0,1-(now-d)/366),Y=v=>hi>lo?27-24*(v-lo)/(hi-lo):15,N='http://www.w3.org/2000/svg',s=document.createElementNS(N,'svg'),add=(n,a)=>{const e=document.createElementNS(N,n);for(const k in a)e.setAttribute(k,a[k]);s.append(e)};
+  s.setAttribute('viewBox','0 0 98 30');s.setAttribute('aria-hidden','true');add('line',{x1:0,x2:98,y1:30,y2:30,stroke:'var(--line)'});
+  if(P.length>2)add('path',{d:P.map((p,i)=>(i?'L':'M')+X(p.d).toFixed(1)+' '+Y(mid(P.slice(Math.max(0,i-4),i+1).map(q=>q.v))).toFixed(1)).join(''),fill:'none',stroke:'var(--ink)','stroke-width':1.8,'stroke-linejoin':'round'});
+  for(const p of P)add('circle',{cx:X(p.d).toFixed(1),cy:Y(p.v).toFixed(1),r:P.length>20?1.6:2.4,fill:COL[p.s]||'#777'});
+  b.append(o.g,el('b',usd(o.v)),el('span',o.n===1?'1 sale':o.n+' sales'),s);b.setAttribute('aria-label',o.g+', recently '+usd(o.v)+', '+(o.n===1?'1 sale':o.n+' sales')+'. Open chart');b.onclick=()=>chart(c,o.g);return b}
 const gradeName=c=>c.grade==='10'?(c.pristine?'Pristine 10':'Gem Mint 10'):c.grade==='9.5'?'Mint+ 9.5':c.grade;
 const span=a=>{const x=Math.min(...a),y=Math.max(...a);return x===y?x.toLocaleString():x.toLocaleString()+' to '+y.toLocaleString()};
 function pop(c){const p=(extra.get(c.id)||{}).pop;if(!p)return null;
@@ -74,9 +83,9 @@ function draw(){
     const li=el('li'),b=el('button',null,'card'),s=el('div',null,'slab '+c.grader),m=el('div'),v=el('div',x?usd(x.v):'No price','val');
     s.append(el('span',c.grader==='Raw'?'Raw':c.grader),el('b',c.grade==='Authentic'?'Auth':c.grade||'\u2013'));
     m.append(el('div',c.name+(c.number?' #'+c.number.replace(/^#/,''):''),'nm'),el('small',[c.year,c.set,c.variety,c.pristine?'Pristine':'',c.lang!=='English'?c.lang:''].filter(Boolean).join(', ')));
-    const hint=!x&&!c.pending&&find(c).length;m.append(el('small',c.pending?c.note||'Waiting for card details':x?x.why:hint?'Possible match, tap to check':c.grader==='Raw'?'Not graded':'No recorded sales yet'));const nb=nearby(c),pp=pop(c);if(nb.length)m.append(el('small','Nearby: '+[...nb].sort((a,b)=>b.n-a.n).slice(0,3).sort((a,b)=>nb.indexOf(a)-nb.indexOf(b)).map(o=>o.g+' '+usd(o.v)).join(', ')));if(c.psa)m.append(el('small',psaLine(c)));if(pp)m.append(el('small',pp.line));if(c.ask!=null)m.append(el('small','Listed at '+usd(c.ask)));
+    const hint=!x&&!c.pending&&find(c).length;m.append(el('small',c.pending?c.note||'Waiting for card details':x?x.why:hint?'Possible match, tap to check':c.grader==='Raw'?'Not graded':'No recorded sales yet'));const nb=nearby(c),pp=pop(c);if(c.psa)m.append(el('small',psaLine(c)));if(pp)m.append(el('small',pp.line));if(c.ask!=null)m.append(el('small','Listed at '+usd(c.ask)));
     if(x&&c.paid!=null){const d=x.v-c.paid;v.append(el('small',usd(d,true),d>=0?'up':'down'))}
-    b.append(s,m,v);b.onclick=()=>open(c);const k=el('button',null,'chart');k.setAttribute('aria-label','Price chart for '+c.name);k.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v16h16M8 15l4-5 3 3 5-7"/></svg>';k.onclick=()=>chart(c);li.className='item';li.append(b,k);return li}));
+    b.append(s,m,v);b.onclick=()=>open(c);const k=el('button',null,'chart');k.setAttribute('aria-label','Price chart for '+c.name);k.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v16h16M8 15l4-5 3 3 5-7"/></svg>';k.onclick=()=>chart(c);li.className='item';li.append(b,k);if(nb.length){const t=el('div',null,'gs');t.setAttribute('role','group');t.setAttribute('aria-label','Other grades of '+c.name);t.append(...nb.map(o=>tile(c,o)));li.append(t)}return li}));
   if(cards.length&&!rows.length)$('list').append(el('li','No cards match that search.'));
 }
 
@@ -134,39 +143,41 @@ const found=(list,note)=>check(list,note||'Check this against the label, then ad
 $('scanBtn').onclick=()=>Scan.open(found);
 
 /* ---- price chart ---- */
-let shown=null,range=366;
+let shown=null,range=366,focus=null;
 const DAY=864e5,iso=d=>new Date(d*DAY).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'});
 const COL={eBay:'#e0318c',Fanatics:'#1f6bff','Collector Crypt':'#12936a',You:'#c77700'};
 const mid=a=>{const s=[...a].sort((x,y)=>x-y),n=s.length;return n%2?s[(n-1)/2]:(s[n/2-1]+s[n/2])/2};
 function points(c){const x=worth({...c,manual:null}),p=x&&x.p,own=(c.log||[]).map((l,i)=>({d:l.d,v:l.v,s:'You',i}));
   return[...(p&&p.h||[]).map(h=>({d:h[0],v:h[1],s:h[2]||p.s})),...own].sort((a,b)=>a.d-b.d)}
-function chart(c){shown=c.id;$('ld').value=new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,10);$('lp').value='';const P=[...points(c),...((extra.get(c.id)||{}).near||[]).map(h=>({d:h[0]}))].sort((x,y)=>x.d-y.d),old=P.length?Math.floor(Date.now()/DAY)-P[0].d:0;range=old>90?366:old>30?90:30;if(!$('cd').open)$('cd').showModal();plot()}
+function chart(c,g){shown=c.id;focus=g||null;$('ld').value=new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,10);$('lp').value='';const P=g?nearPts(c,g):[...points(c),...nearPts(c)].sort((x,y)=>x.d-y.d),old=P.length?Math.floor(Date.now()/DAY)-P[0].d:0;range=old>90?366:old>30?90:30;if(!$('cd').open)$('cd').showModal();plot()}
 function plot(){
   const c=cards.find(x=>x.id===shown);if(!c||!$('cd').open)return;
-  const x=worth(c),now=Math.floor(Date.now()/DAY),P=points(c).filter(p=>p.d>=now-range),NB=((extra.get(c.id)||{}).near||[]).map(h=>({d:h[0],v:h[1],s:h[2],g:h[3]})).filter(p=>p.d>=now-range),svg=$('plot'),NS='http://www.w3.org/2000/svg';
-  $('ct').textContent=c.name+(c.number?' #'+c.number:'');$('cu').textContent=[c.grader==='Raw'?'Not graded':c.grader+' '+c.grade,c.set,c.variety].filter(Boolean).join(', ');
+  const other=nearby(c);if(focus&&!other.some(o=>o.g===focus))focus=null;
+  const mine=c.grader==='Raw'?'Not graded':c.grader+' '+c.grade,all=focus?nearPts(c,focus):points(c),x=focus?{v:recent(all)}:worth(c),lines=focus?{}:c,now=Math.floor(Date.now()/DAY),P=all.filter(p=>p.d>=now-range),NB=focus?[]:nearPts(c).filter(p=>p.d>=now-range),svg=$('plot'),NS='http://www.w3.org/2000/svg';
+  $('ct').textContent=c.name+(c.number?' #'+c.number:'');$('cg2').hidden=!other.length;$('cg2').replaceChildren(...[null,...other.map(o=>o.g)].map(g=>{const b=el('button',g||'Yours: '+mine);b.type='button';b.setAttribute('aria-pressed',focus===g);b.onclick=()=>chart(c,g);return b}));{const b=$('cg2').querySelector('[aria-pressed=true]'),w=$('cg2');if(b)w.scrollLeft=b.offsetLeft-w.offsetLeft-(w.clientWidth-b.offsetWidth)/2}for(const i of['cn2','cp','lf'])$(i).hidden=!!focus;
+  $('cu').textContent=[focus?focus+' sales, shown for comparison':mine,c.set,c.variety].filter(Boolean).join(', ');
   $('cv').textContent=x?usd(x.v):'No price yet';
   const last=P[P.length-1],half=now-range/2,a=P.filter(p=>p.d<half).map(p=>p.v),b=P.filter(p=>p.d>=half).map(p=>p.v),t=a.length>1&&b.length>1?mid(b)/mid(a)-1:null;
   $('cw').textContent=!P.length?'No sales recorded at this grade in this period.'+(NB.length?' Open circles are nearby grades.':''):[P.length===1?'1 price':P.length+' prices','latest '+usd(last.v)+' on '+iso(last.d),t!=null?(t>=0?'up ':'down ')+Math.abs(t*100).toFixed(0)+'% from the first half of this period to the second':''].filter(Boolean).join(', ');
   document.querySelectorAll('.seg button').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.d===range));
-  const W=svg.clientWidth||340,H=svg.clientHeight||260,L=54,R=12,T=14,B=30,vals=[...P.map(p=>p.v),...NB.map(p=>p.v),...(c.ask!=null?[c.ask]:[]),...(c.paid!=null?[c.paid]:[])];
+  const W=svg.clientWidth||340,H=svg.clientHeight||260,L=54,R=12,T=14,B=30,vals=[...P.map(p=>p.v),...NB.map(p=>p.v),...(lines.ask!=null?[lines.ask]:[]),...(lines.paid!=null?[lines.paid]:[])];
   svg.replaceChildren();svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
   const add=(n,o,tx)=>{const e=document.createElementNS(NS,n);for(const k in o)e.setAttribute(k,o[k]);if(tx!=null)e.textContent=tx;svg.append(e);return e};
-  const far=P.length+NB.length&&c.ask!=null&&c.ask>Math.max(...[...P,...NB].map(p=>p.v))*3,V=far?vals.filter(v=>v!==c.ask):vals;
+  const far=P.length+NB.length&&lines.ask!=null&&lines.ask>Math.max(...[...P,...NB].map(p=>p.v))*3,V=far?vals.filter(v=>v!==lines.ask):vals;
   let top=Math.max(1,...V)*1.12;const st=[1,2,2.5,5,10].map(m=>m*10**Math.floor(Math.log10(top/3))).find(s=>top/s<=4.5)||top/3;top=Math.ceil(top/st)*st;
   const X=d=>L+(W-L-R)*(d-now+range)/range,Y=v=>T+(H-T-B)*(1-v/top),short=v=>'$'+(v>=1000?(v/1000).toFixed(v%1000?1:0)+'k':v%1?v.toFixed(1):v);
   for(let v=0;v<=top+1e-9;v+=st){add('line',{x1:L,x2:W-R,y1:Y(v),y2:Y(v),stroke:'var(--line)'});add('text',{x:L-8,y:Y(v)+4,'text-anchor':'end'},short(+v.toFixed(2)))}
   for(const[f,an]of[[0,'start'],[.5,'middle'],[1,'end']]){const d=Math.round(now-range+range*f);add('text',{x:X(d),y:H-8,'text-anchor':an},new Date(d*DAY).toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:'UTC'}))}
-  for(const[v,n]of[[far?null:c.ask,'Asking'],[c.paid,'Paid']])if(v!=null){add('line',{x1:L,x2:W-R,y1:Y(v),y2:Y(v),stroke:'var(--ink)','stroke-width':1.5,'stroke-dasharray':n==='Paid'?'2 5':'7 5'});add('text',{x:W-R,y:Y(v)-6,'text-anchor':'end'},n+' '+usd(v))}
+  for(const[v,n]of[[far?null:lines.ask,'Asking'],[lines.paid,'Paid']])if(v!=null){add('line',{x1:L,x2:W-R,y1:Y(v),y2:Y(v),stroke:'var(--ink)','stroke-width':1.5,'stroke-dasharray':n==='Paid'?'2 5':'7 5'});add('text',{x:W-R,y:Y(v)-6,'text-anchor':'end'},n+' '+usd(v))}
   if(P.length>2)add('path',{d:P.map((p,i)=>(i?'L':'M')+X(p.d).toFixed(1)+' '+Y(mid(P.slice(Math.max(0,i-4),i+1).map(q=>q.v))).toFixed(1)).join(''),fill:'none',stroke:'var(--ink)','stroke-width':2.5,'stroke-linejoin':'round'});
   for(const p of P){const e=add('circle',{cx:X(p.d),cy:Y(p.v),r:5.5,fill:COL[p.s]||'#777',stroke:'var(--bg)','stroke-width':1.5});const tt=document.createElementNS(NS,'title');tt.textContent=usd(p.v)+', '+iso(p.d)+', '+p.s;e.append(tt)}
   for(const p of NB){const e=add('circle',{cx:X(p.d),cy:Y(p.v),r:5,fill:'var(--bg)',stroke:COL[p.s]||'#777','stroke-width':2.5});const tt=document.createElementNS(NS,'title');tt.textContent=p.g+', '+usd(p.v)+', '+iso(p.d)+', '+p.s;e.append(tt)}
   if(!P.length&&!NB.length)add('text',{x:L+(W-L-R)/2,y:H/2,'text-anchor':'middle'},c.grader==='Raw'?'Add prices you see to track this card':'New sales will appear here');
-  $('ck').replaceChildren(...[...new Set(P.map(p=>p.s))].map(s=>{const k=el('span'),i=el('i');i.style.background=COL[s]||'#777';k.append(i,s==='You'?'Added by you':s+' sale');return k}),...(NB.length?[el('span','Open circles: nearby grades')]:[]),...(P.length>2?[el('span','Line: middle of the last 5 prices')]:[]),...(far?[el('span','Asking price '+usd(c.ask)+' is above this chart')]:[]));
+  $('ck').replaceChildren(...[...new Set(P.map(p=>p.s))].map(s=>{const k=el('span'),i=el('i');i.style.background=COL[s]||'#777';k.append(i,s==='You'?'Added by you':s+' sale');return k}),...(NB.length?[el('span','Open circles: nearby grades')]:[]),...(P.length>2?[el('span','Line: middle of the last 5 prices')]:[]),...(far?[el('span','Asking price '+usd(lines.ask)+' is above this chart')]:[]));
   const table=(id,h,rows,note)=>{const b=$(id);b.replaceChildren();if(!rows.length)return;b.append(el('div',h,'nm'));const u=el('ul');for(const[a,z,w]of rows){const li=el('li',null,'pick'),t=el('span',a);if(w!=null){const k=el('i');k.style.cssText='display:block;height:6px;border-radius:3px;margin-top:4px;background:var(--ink);width:'+Math.max(1,w*100)+'%';t.append(k)}li.append(t,el('b',z));u.append(li)}b.append(u);if(note)b.append(el('small',note))};
-  const nb2=nearby(c).map(o=>o.v);table('cn2','Nearby grades, past year',nearby(c).map(o=>[o.g+', '+(o.n===1?'1 sale':o.n+' sales')+', last '+iso(o.d),usd(o.v)]),'Same card, up to one grade higher or lower. For comparison only, not counted in your total.'+(nb2.length&&Math.max(...nb2)>Math.min(...nb2)*8?' These prices vary a lot, so some may be a different version.':''));
+  const nb2=nearby(c).map(o=>o.v);table('cn2','Nearby grades, past year',nearby(c).map(o=>[o.g+', '+(o.n===1?'1 sale':o.n+' sales')+', last '+iso(o.d),usd(o.v)]),'Same card, up to one grade higher or lower. Prices are the middle of the 5 latest sales. For comparison only, not counted in your total.'+(nb2.length&&Math.max(...nb2)>Math.min(...nb2)*8?' These prices vary a lot, so some may be a different version.':''));
   const pp=pop(c);$('cp').replaceChildren(...(c.psa?[el('div',psaLine(c),'nm'),el('small','Checked '+iso(Date.parse(c.psa.d)/DAY)+'.')]:[]));if(pp){for(const[i,v]of pp.p.v.entries()){const d=el('div');d.id='cp'+i;$('cp').append(d);const top=Math.max(1,...v.by.map(b=>b[1]));table('cp'+i,'CGC population: '+v.t.toLocaleString()+' graded',v.by.map(b=>[b[0],b[1].toLocaleString(),b[1]/top]),v.n+'. Checked '+iso(Date.parse(v.d)/DAY)+'.')}if(!pp.p.sure)$('cp').prepend(el('small',pp.p.v.length>1?'CGC lists more than one version and does not say which is which, so all possible matches are shown.':'This is the closest match in CGC\u2019s report. Check the version.','warn'))}
-  const rows=points(c).filter(p=>p.d>=now-range).reverse().slice(0,12);
+  const rows=all.filter(p=>p.d>=now-range).reverse().slice(0,12);
   $('ll').replaceChildren(...rows.map(p=>{const li=el('li',null,'pick'),s=el('span',iso(p.d)+', '+(p.s==='You'?'added by you':p.s));li.append(s,el('b',usd(p.v)));if(p.s==='You'){const b=el('button','Remove');b.style.minHeight='44px';b.onclick=()=>saveLog(c,(c.log||[]).filter((_,i)=>i!==p.i));li.append(b)}return li}));
 }
 const saveLog=(c,log)=>db?db.doc('cards/'+c.id).update({log}).catch(()=>{$('cw').textContent='That was not saved. Try again.'}):0;
