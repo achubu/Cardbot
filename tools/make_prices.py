@@ -56,7 +56,7 @@ for c in load("watch_cards.json"):
     own = [x for x in found.get(c["id"], {}).values() if x[0] > now - YEAR]
     near = sorted(x for x in data.get("near_sales", {}).get(c["id"], {}).values() if x[0] > now - YEAR)
     if near and len(own) < 3:
-        extra["ebay-" + c["id"]] = {"near": [[int(x[0] // 86400), *x[1:]] for x in near[-40:]]}
+        extra["ebay-" + c["id"]] = {"near": [[int(x[0] // 86400), *x[1:]] for x in near[-120:]]}
 pops = load("pop.json")
 for cid, c in load("pop_cards.json").items():
     v = [{"n": ", ".join(filter(None, (p["set"], p["no"] and "#" + p["no"], p["ver"], p["lang"]))),
