@@ -68,3 +68,8 @@ Edit `config.json`. `min_margin` of 0.08 means 8% profit after fees. `bot.py` li
 - Several cards bought in one transaction are skipped, because their prices cannot be separated.
 - A pretend sale needs a real sale of a matching card at our price or more.
 - Never put a wallet key or recovery phrase in this repository.
+
+## CGC population and nearby grades
+
+- `pop.py` runs weekly and refreshes CGC population counts older than 30 days, using CompSniper's free plan (secret `COMPSNIPER_KEY` or `COMPSNIPE_API`). `pop_cards.json` says which CGC report entries match each card, and `pop.json` holds the counts.
+- Cards on the watch list with fewer than 3 sales also collect sales of the same card up to one grade higher or lower. These are shown for comparison and never used as the card's value or for alerts.

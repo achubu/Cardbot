@@ -66,7 +66,8 @@ class SalesPool:
                 self.log(f"  compsapi: could not check usage: {e}")
 
     def search(self, q, grader, grade, days=90):
-        """Sold items as {item_id, title, price, last_sold}."""
+        """Sold items as {item_id, title, price, last_sold}. A blank grader and grade
+        means any."""
         problem = "no eBay price service has free lookups left this month"
         for name in self.keys:
             if not self.left_for(name):
@@ -88,7 +89,7 @@ class SalesPool:
 
     def compsapi(self, q, grader, grade, days):
         out = self.send(COMPS + "comps?" + urllib.parse.urlencode(
-            {"q": q, "grader": grader, "grade": grade, "days": days}),
+            {"q": q, **({"grader": grader, "grade": grade} if grade else {}), "days": days}),
             "eBay sales", {"X-API-Key": self.keys["compsapi"]})
         if not isinstance((out or {}).get("items"), list):
             raise ApiError("unexpected response")
@@ -103,7 +104,8 @@ class SalesPool:
         cost = 0
         for words in [q] + ([plain] if plain != q and len(plain.split()) >= 2 else []):
             out = self.send(TRAWL + "?" + urllib.parse.urlencode(
-                {"query": words, "grader": grader, "grade": grade, "site": "EBAY_US",
+                {"query": words, **({"grader": grader, "grade": grade} if grade else {}),
+                 "site": "EBAY_US",
                  "date_from": f"{since:%Y-%m-%d}", "max_pages": 1}),
                 "eBay sales", {"x-api-key": self.keys["trawl"]})
             if out is None:

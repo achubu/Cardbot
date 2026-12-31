@@ -5,10 +5,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: scan or preview
+        description: scan, preview, or nearby (fill in sales of nearby grades)
         default: scan
         type: choice
-        options: [scan, preview]
+        options: [scan, preview, nearby]
 permissions:
   contents: write
   issues: write

@@ -20,6 +20,7 @@ SETTINGS = {
     "fanatics_per_scan": 4,   # cards refreshed on Fanatics each scan (2 lookups each)
     "ebay_per_scan": 1,       # cards whose eBay sales are refreshed each scan
     "ebay_with_trawl": 3,     # the same, once Trawl's larger free plan is set up
+    "near_per_scan": 1,       # cards with few sales checked for nearby grades each scan
     "min_sales": 3,
     "sales_days": 365,
 }
@@ -49,6 +50,7 @@ class WatchList:
             st["watch_sales"] = seed if seed is not None else json.load(
                 open(os.path.join(HERE, "watch_sales.json")))
         st.setdefault("watch_turn", {})
+        st.setdefault("near_sales", {})  # same card, up to one grade higher or lower
 
     def right_grade(self, card, title):
         pristine = "pristine" in str(title).lower()
@@ -97,6 +99,60 @@ class WatchList:
                     tzinfo=datetime.timezone.utc).timestamp()
                 self.add_sale(card, f"E{x.get('item_id')}", when, price, "eBay")
 
+    def thin(self):
+        """Graded cards with too few sales of their own to judge a price."""
+        st, s = self.w.state["watch_sales"], self.s
+        return [c for c in self.cards if re.fullmatch(r"[\d.]+", c["grade"]) and typical(
+            st.get(c["id"], {}).values(), self.w.now(), s["sales_days"], s["min_sales"])[0] is None]
+
+    def sort_sale(self, card, key, title, when, price, source):
+        """File a sale under the card's own grade or under nearby grades."""
+        got = ebay.grade_of(title)
+        if not (price and when and got and same(card, title)):
+            return
+        if self.right_grade(card, title):
+            self.add_sale(card, key, when, price, source)
+        elif abs(float(got[1]) - float(card["grade"])) <= 1:
+            label = " ".join(got) + (" Pristine" if "pristine" in title.lower() else "")
+            self.w.state["near_sales"].setdefault(card["id"], {})[key] = [
+                int(when), round(price, 2), source, label]
+
+    def near_fanatics(self, card):
+        w, g = self.w, float(card["grade"])
+        for x in w.call("credits", w.list_api, status="SOLD", sort="latest_sale_date",
+                        q=card["q"], min_grade=int(max(1, g - 1)),
+                        max_grade=int(min(10, -(-(g + 1) // 1))), per_page=100, page=1):
+            fee = 1 if x.get("marketplace") == "FIXED" else 1 + w.s["buyer_premium"]
+            price = w.money(x.get("current_price")) or w.money(x.get("asking_price"))
+            self.sort_sale(card, f"F{x['id']}", str(x.get("title") or ""),
+                           (x.get("extras") or {}).get("soldDate"), price and price * fee,
+                           "Fanatics")
+
+    def near_ebay(self, card):
+        w = self.w
+        for x in w.call("calls", w.sales_api, q=card["q"], grader="", grade="", days=365):
+            if x.get("last_sold"):
+                when = datetime.datetime.fromisoformat(
+                    str(x["last_sold"]).replace("Z", "+00:00")).replace(
+                    tzinfo=datetime.timezone.utc).timestamp()
+                self.sort_sale(card, f"E{x.get('item_id')}", str(x.get("title") or ""), when,
+                               w.money(x.get("price")), "eBay")
+
+    def nearby(self, count=None):
+        """Look for sales of nearby grades for cards that rarely sell."""
+        cards, seen = self.turn("near", count, self.thin())
+        looks = [self.near_fanatics] + ([self.near_ebay] if self.w.left("calls") else [])
+        for look in looks:
+            for card in cards:
+                try:
+                    look(card)
+                    seen[card["id"]] = self.w.now()
+                except ApiError as e:
+                    self.w.log(f"  nearby grades: {card['name']}: {e}")
+                    break
+        self.w.log(f"Nearby grades: {len(cards)} cards checked, "
+                   f"{sum(map(bool, self.w.state['near_sales'].values()))} have some")
+
     def ebay_live(self, card):
         out = self.search({"q": f"{card['q']} {card['grader']}",
                            "filter": "buyingOptions:{FIXED_PRICE},itemLocationCountry:US",
@@ -137,6 +193,7 @@ class WatchList:
                 except ApiError as e:
                     w.log(f"  watch list: {card['name']}: {e}")
                     break
+        self.nearby(s["near_per_scan"])
         checked = failed = 0
         for card in graded if self.search else []:
             try:

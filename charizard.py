@@ -219,8 +219,8 @@ class Watcher:
         now = datetime.datetime.fromtimestamp(self.now(), datetime.timezone.utc)
         end = (now.replace(day=1) + datetime.timedelta(days=32)).replace(day=1)
         scans = max(1, (end - now).days * len(self.s["scan_hours"]))
-        # The watch list needs 8 credits and 1 eBay lookup of its own each scan.
-        kept = (8 if kind == "credits" else self.watchlist.ebay_turns()) * scans \
+        # The watch list needs 9 credits and a few eBay lookups of its own each scan.
+        kept = (9 if kind == "credits" else self.watchlist.ebay_turns() + 1) * scans \
             if self.watchlist else 0
         spare = self.left(kind) - kept - ((4 if self.ebay else 2) * len(WATCHES) * scans if kind == "credits" else 0)
         most = self.s["lookups_per_scan" if kind == "calls" else "sale_checks_per_scan"]
@@ -561,8 +561,10 @@ def main():
                 else same_game_card(watch, sale, listing)), search)
     w.watchlist = watch.WatchList(w, search)
     try:
-        if sys.argv[1] == "preview" or w.due():
+        if sys.argv[1] != "scan" or w.due():
             w.services.sync()
+        if sys.argv[1] == "nearby":
+            return w.watchlist.nearby()
         if sys.argv[1] == "preview":
             for x, value, note in w.scan():
                 print(f"  WOULD ALERT ${x['price']:,.0f} vs ${value:,.0f} {x['title']} ({note})")

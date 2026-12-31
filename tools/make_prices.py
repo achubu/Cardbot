@@ -1,7 +1,8 @@
 """Turns the card bots' recorded sales into prices.json for the inventory app.
 
 Usage: make_prices.py cc_paper.db charizard.json prices.json
-Rows with "c" belong to one card on the watch list. "h" is the sale history:
+Rows with "c" belong to one card on the watch list. Rows with "x" hold extras for one
+card: "near" (sales of nearby grades) and "pop" (CGC population), never prices. "h" is the sale history:
 [day number since 1970, price] or, for watch list cards, [day, price, source].
 """
 import json, os, re, sqlite3, statistics, sys, time, collections
@@ -50,5 +51,19 @@ for c in load("watch_cards.json"):
         p = [x[1] for x in sales]
         row("eBay and Fanatics", c["name"] + " " + c["set"], c["grader"], c["grade"], sales,
             min(statistics.median(p), statistics.median(p[:5])), c="ebay-" + c["id"])
+extra = {}
+for c in load("watch_cards.json"):
+    own = [x for x in found.get(c["id"], {}).values() if x[0] > now - YEAR]
+    near = sorted(x for x in data.get("near_sales", {}).get(c["id"], {}).values() if x[0] > now - YEAR)
+    if near and len(own) < 3:
+        extra["ebay-" + c["id"]] = {"near": [[int(x[0] // 86400), *x[1:]] for x in near[-40:]]}
+pops = load("pop.json")
+for cid, c in load("pop_cards.json").items():
+    v = [{"n": ", ".join(filter(None, (p["set"], p["no"] and "#" + p["no"], p["ver"], p["lang"]))),
+          "t": p["total"], "by": p["by"], "a": p["auth"], "d": p["day"]}
+         for p in (pops.get(i) for i in c["ids"]) if p]
+    if v:
+        extra.setdefault(cid, {})["pop"] = {"v": v, "sure": c["sure"]}
+rows += [{"x": cid, "n": 0, "d": "", "s": "extras", **e} for cid, e in extra.items()]
 open(out, "w").write("[\n" + ",\n".join(json.dumps(r, separators=(",", ":"), ensure_ascii=False) for r in rows) + "\n]\n")
 print(len(rows), collections.Counter(r["s"] for r in rows), "sales", sum(r["n"] for r in rows))
