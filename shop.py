@@ -23,7 +23,8 @@ SHOP = "achu-bay"
 CATEGORIES = ("2536", "212", "183050", "1")   # card games, sports cards, other cards, collectibles
 ITEM_URL = "https://api.ebay.com/buy/browse/v1/item/"
 LIVE = "https://achubu.github.io/Cardbot/shop.json"
-SIZES = {"PSA": (7, 8, 9), "CGC": (7, 8, 10, 13), "BGS": (7, 8, 9, 10), "SGC": (7, 8)}
+SIZES = {"PSA": (7, 8, 9), "CGC": (10, 13), "BGS": (8, 9, 10), "SGC": (7, 8)}
+READER = 2   # raise this to read every photo again after changing how they are read
 
 
 def listings(get):
@@ -52,6 +53,15 @@ def numbers(text, grader):
             if len(n) in SIZES.get(grader, range(7, 14))}
 
 
+def in_code(text, grader):
+    """A label's code is its cert number, or a link to the cert's page."""
+    if re.match(r"https?://", text, re.I):
+        found = re.findall(r"\d+", text)
+    else:
+        found = [text.strip()]
+    return {n for n in found if n.isdigit() and len(n) in SIZES.get(grader, range(7, 14))}
+
+
 def read_photo(data, grader):
     """(numbers from codes, numbers from print). Codes check themselves, print does not."""
     import pytesseract
@@ -60,7 +70,7 @@ def read_photo(data, grader):
     im = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
     codes = set()
     for x in zxingcpp.read_barcodes(im):
-        codes |= numbers(x.text, grader)
+        codes |= in_code(x.text, grader)
     if codes:
         return codes, set()
     printed = set()
@@ -95,7 +105,7 @@ def certs(item, load=photo, read=read_photo):
             if x.get("imageUrl"):
                 a, b = read(load(x["imageUrl"]), grader)
                 codes, printed = codes | a, printed | b
-    return {"g": grader, "r": facts.get("Grade") or "",
+    return {"v": READER, "g": grader, "r": facts.get("Grade") or "",
             "sure": sorted(codes | ({typed} if typed else set())), "read": sorted(printed - codes)}
 
 
@@ -103,7 +113,7 @@ def build(get, before, look=certs, ready=lambda: None, log=print):
     known, rows, new = {x["id"]: x for x in before}, [], 0
     for number, x in listings(get).items():
         row = known.get(number)
-        if not row:
+        if not row or row.get("v") != READER:
             if not new:
                 ready()
             new += 1
