@@ -43,7 +43,9 @@ function worth(c){
   const m=c.match&&(byKey.get(c.match)||c.last),w=byCard.get(c.id),p=w&&(!m||w.n>=m.n)?w:m;
   return p?{v:p.v,why:(p.n===1?'1 sale':p.n+' sales')+', last '+p.d,p}:null;
 }
-const link=c=>c.url||(/^ebay-\d+$/.test(c.id||'')?'https://www.ebay.com/itm/'+c.id.slice(5):'');
+/* Cards that came from the eBay shop count as listed until you say otherwise. */
+const onEbay=c=>c.listed??/^ebay-\d+$/.test(c.id||'');
+const link=c=>!onEbay(c)?'':c.url||(/^ebay-\d+$/.test(c.id||'')?'https://www.ebay.com/itm/'+c.id.slice(5):'');
 const certUrl=c=>!c.cert?'':c.grader==='PSA'?'https://www.psacard.com/cert/'+c.cert:c.grader==='CGC'?'https://www.cgccards.com/certlookup/'+c.cert+'/':'';
 const nice=t=>t.replace(/\b[a-z]/g,m=>m.toUpperCase()).replace(/\b(Gx|Ex|Vmax|Vstar|Svp|Sr|Lr|Sv\d*)\b/g,m=>m.toUpperCase());
 
@@ -70,27 +72,29 @@ function pop(c){const p=(extra.get(c.id)||{}).pop;if(!p)return null;
 const psaLine=c=>'PSA pop: '+c.psa.at.toLocaleString()+' at '+c.grade+', '+c.psa.hi.toLocaleString()+' higher';
 
 /* ---- list ---- */
+let show='';
 function draw(){
-  const w=cards.map(c=>[c,worth(c)]),tot=w.reduce((a,[,x])=>a+(x?x.v:0),0),paid=w.filter(([c,x])=>c.paid!=null&&x),cost=paid.reduce((a,[c])=>a+c.paid,0),gain=paid.reduce((a,[c,x])=>a+x.v-c.paid,0),no=w.filter(x=>!x[1]).length,asks=cards.reduce((a,c)=>a+(c.ask||0),0);
+  const w=cards.map(c=>[c,worth(c)]),tot=w.reduce((a,[,x])=>a+(x?x.v:0),0),paid=w.filter(([c,x])=>c.paid!=null&&x),cost=paid.reduce((a,[c])=>a+c.paid,0),gain=paid.reduce((a,[c,x])=>a+x.v-c.paid,0),no=w.filter(x=>!x[1]).length,asks=cards.reduce((a,c)=>a+(onEbay(c)&&c.ask||0),0);
   $('total').textContent='$'+Math.round(tot).toLocaleString('en-US');
   if(!loaded)return;
   $('sum').textContent=cards.length?[cards.length+(cards.length===1?' card':' cards'),paid.length?usd(gain,true)+' on '+usd(cost)+' paid':'',no?no+' without a recorded sale price':'',asks?'listed for $'+Math.round(asks).toLocaleString('en-US'):''].filter(Boolean).join(', '):'Your collection, valued from real sales';
+  const n=cards.filter(onEbay).length;$('flt').hidden=!cards.length;$('flt').replaceChildren(...[['','All '+cards.length],['on','On eBay '+n],['off','Not on eBay '+(cards.length-n)]].map(([k,t])=>{const b=el('button',t);b.setAttribute('aria-pressed',show===k);b.onclick=()=>{show=k;draw()};return b}));
   $('empty').hidden=!!cards.length;$('tools').hidden=!cards.length;$('csv').hidden=!cards.length||!downloads;
   const q=tok($('q').value),by=$('sort').value,val=x=>x[1]?x[1].v:-1,gn=x=>x[1]&&x[0].paid!=null?x[1].v-x[0].paid:-1e9;
-  const rows=w.filter(([c])=>q.every(t=>flat([c.name,c.set,c.number,c.year,c.grader,c.grade,c.variety,c.cert].join(' ')).includes(t)));
+  const rows=w.filter(([c])=>(!show||onEbay(c)===(show==='on'))&&q.every(t=>flat([c.name,c.set,c.number,c.year,c.grader,c.grade,c.variety,c.cert].join(' ')).includes(t)));
   rows.sort({new:(a,b)=>(b[0].added||'').localeCompare(a[0].added||''),val:(a,b)=>val(b)-val(a),gain:(a,b)=>gn(b)-gn(a),ask:(a,b)=>(b[0].ask??-1)-(a[0].ask??-1),name:(a,b)=>a[0].name.localeCompare(b[0].name),none:(a,b)=>(a[1]?1:0)-(b[1]?1:0)}[by]);
   $('list').replaceChildren(...rows.map(([c,x])=>{
     const li=el('li'),b=el('button',null,'card'),s=el('div',null,'slab '+c.grader),m=el('div'),v=el('div',x?usd(x.v):'No price','val');
     s.append(el('span',c.grader==='Raw'?'Raw':c.grader),el('b',c.grade==='Authentic'?'Auth':c.grade||'\u2013'));
     m.append(el('div',c.name+(c.number?' #'+c.number.replace(/^#/,''):''),'nm'),el('small',[c.year,c.set,c.variety,c.pristine?'Pristine':'',c.lang!=='English'?c.lang:''].filter(Boolean).join(', ')));
-    const hint=!x&&!c.pending&&find(c).length;m.append(el('small',c.pending?c.note||'Waiting for card details':x?x.why:hint?'Possible match, tap to check':c.grader==='Raw'?'Not graded':'No recorded sales yet'));const nb=nearby(c),pp=pop(c);if(c.psa)m.append(el('small',psaLine(c)));if(pp)m.append(el('small',pp.line));if(c.ask!=null)m.append(el('small','Listed at '+usd(c.ask)));
+    const hint=!x&&!c.pending&&find(c).length;m.append(el('small',c.pending?c.note||'Waiting for card details':x?x.why:hint?'Possible match, tap to check':c.grader==='Raw'?'Not graded':'No recorded sales yet'));const nb=nearby(c),pp=pop(c);if(c.psa)m.append(el('small',psaLine(c)));if(pp)m.append(el('small',pp.line));if(onEbay(c))m.append(el('span','On eBay'+(c.ask!=null?', '+usd(c.ask):''),'tag'));else if(c.ask!=null)m.append(el('small','Asking '+usd(c.ask)));
     if(x&&c.paid!=null){const d=x.v-c.paid;v.append(el('small',usd(d,true),d>=0?'up':'down'))}
     b.append(s,m,v);b.onclick=()=>open(c);const k=el('button',null,'chart');k.setAttribute('aria-label','Price chart for '+c.name);k.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v16h16M8 15l4-5 3 3 5-7"/></svg>';k.onclick=()=>chart(c);li.className='item';li.append(b,k);if(nb.length){const t=el('div',null,'gs');t.setAttribute('role','group');t.setAttribute('aria-label','Other grades of '+c.name);t.append(...nb.map(o=>tile(c,o)));li.append(t)}return li}));
-  if(cards.length&&!rows.length)$('list').append(el('li','No cards match that search.'));
+  if(cards.length&&!rows.length)$('list').append(el('li','No cards to show here.'));
 }
 
 /* ---- check and save ---- */
-const read=()=>{const c={};F.forEach(k=>c[k]=$(k).value.trim());c.pristine=$('pristine').checked&&+c.grade===10&&c.grader!=='PSA';for(const k of['paid','manual','ask']){const n=parseFloat(c[k].replace(/[$,]/g,''));c[k]=c[k]&&n>=0?n:null}c.grade=c.grader==='Raw'?'':/^auth/i.test(c.grade)?'Authentic':String(+c.grade||'');return c};
+const read=()=>{const c={};F.forEach(k=>c[k]=$(k).value.trim());c.pristine=$('pristine').checked&&+c.grade===10&&c.grader!=='PSA';for(const k of['paid','manual','ask']){const n=parseFloat(c[k].replace(/[$,]/g,''));c[k]=c[k]&&n>=0?n:null}c.listed=$('listed').checked;const it=(c.listed&&$('url').value.match(/^\s*(?:https?:\/\/)?(?:www\.|m\.)?ebay\.com\/itm\/(?:[^\s\/?]+\/)?(\d{9,15})/i)||[])[1];c.url=it?'https://www.ebay.com/itm/'+it:'';c.grade=c.grader==='Raw'?'':/^auth/i.test(c.grade)?'Authentic':String(+c.grade||'');return c};
 let chosen=null,touched=false;
 function hits(){
   const raw=$('grader').value==='Raw';$('grade').required=!raw;$('grade').disabled=raw;
@@ -104,20 +108,23 @@ function hits(){
 function open(c,note){
   cur=c;touched=!!(c&&c.id);chosen=c&&c.match||null;
   F.forEach(k=>$(k).value=c&&c[k]!=null?c[k]:k==='grader'?'PSA':k==='lang'?'English':'');
-  $('pristine').checked=!!(c&&c.pristine);if(c&&c.pending&&/ cert \d+$/.test(c.name))$('name').value='';$('dt').textContent=c&&c.id?'Edit card':'Check this card';$('del').hidden=!(c&&c.id);
+  $('pristine').checked=!!(c&&c.pristine);$('listed').checked=!!(c&&onEbay(c));$('urlw').hidden=!$('listed').checked;$('url').value=c?link(c):'';if(c&&c.pending&&/ cert \d+$/.test(c.name))$('name').value='';$('dt').textContent=c&&c.id?'Edit card':'Check this card';$('del').hidden=!(c&&c.id);
   $('dn').replaceChildren(...(note?[el('p',note,'warn')]:[]));for(const[u,x]of c?[[link(c),'Open the eBay listing'],[certUrl(c),'Look up this cert at '+c.grader]]:[])if(/^https:\/\/www\.(ebay|psacard|cgccards)\.com\//.test(u)){const a=el('a',x);a.href=u;a.target='_blank';a.rel='noopener';a.style.cssText='color:inherit;display:block;padding:8px 0';$('dn').append(a)}hits();
   if(!$('dlg').open)$('dlg').showModal();
 }
 const next=()=>{$('dlg').close();cur=null;if(queue.length)open(queue.shift(),'')};
-$('f').addEventListener('input',e=>{if(e.target.name!=='hit'){if(!['paid','manual','ask','cert'].includes(e.target.id)){touched=false;hits()}}});
+$('listed').onchange=()=>{$('urlw').hidden=!$('listed').checked};
+$('f').addEventListener('input',e=>{if(e.target.name!=='hit'){if(!['paid','manual','ask','cert','listed','url'].includes(e.target.id)){touched=false;hits()}}});
 $('f').onsubmit=async e=>{e.preventDefault();
   if(!db)return say('Saving is not available here. Unlock the page first.');
   const c=read(),p=chosen&&byKey.get(chosen);
+  if(c.listed&&$('url').value.trim()&&!c.url){$('dn').replaceChildren(el('p','That is not an eBay listing link. It should look like ebay.com/itm/ and a number. You can leave it blank.','warn'));$('dlg').scrollTop=0;return}
+  if(!c.url)delete c.url;
   const dup=c.cert&&cards.find(x=>!x.pending&&x.cert===c.cert&&x.grader===c.grader&&x.id!==(cur&&cur.id));
   if(dup&&$('save').dataset.ok!==c.cert){$('dn').replaceChildren(el('p','You already saved cert '+c.cert+'. Tap save again to keep both.','warn'));$('save').dataset.ok=c.cert;$('dlg').scrollTop=0;return}
   const wait=!(cur&&cur.id)&&c.cert&&cards.find(x=>x.pending&&x.cert===c.cert&&x.grader===c.grader);if(wait)cur={...wait};
   const id=cur&&cur.id||Date.now().toString(36)+Math.random().toString(36).slice(2,7);
-  const same=cur&&cur.cert===c.cert&&cur.grader===c.grader,d={...(cur&&cur.url?{url:cur.url}:{}),...(same&&cur.psa&&cur.grade===c.grade?{psa:cur.psa}:{}),...(same&&cur.pop?{pop:cur.pop}:{}),...(cur&&cur.log?{log:cur.log}:{}),...c,match:chosen,last:p?{v:p.v,n:p.n,d:p.d}:chosen&&cur&&cur.last||null,added:cur&&cur.added||new Date().toISOString()};
+  const same=cur&&cur.cert===c.cert&&cur.grader===c.grader,d={...(same&&cur.psa&&cur.grade===c.grade?{psa:cur.psa}:{}),...(same&&cur.pop?{pop:cur.pop}:{}),...(cur&&cur.log?{log:cur.log}:{}),...c,match:chosen,last:p?{v:p.v,n:p.n,d:p.d}:chosen&&cur&&cur.last||null,added:cur&&cur.id?cur.added||'':new Date().toISOString()};
   $('save').disabled=true;
   try{await db.doc('cards/'+id).set(d);say('Saved '+c.name+'.');next()}catch(x){$('dn').replaceChildren(el('p','That did not save. Check your connection and try again.','warn'));$('dlg').scrollTop=0}
   $('save').disabled=false;
@@ -126,15 +133,15 @@ $('cancel').onclick=next;
 $('del').onclick=async()=>{const c=cur,{id,...d}=c;try{await db.doc('cards/'+id).delete();next();say('Removed '+c.name+'.',['Undo',()=>db.doc('cards/'+id).set(d).then(()=>say('Restored '+c.name+'.'),()=>say('Could not restore it.'))])}catch(x){say('That card was not removed. Try again.')}};
 
 /* ---- add by cert number: typed in or scanned ---- */
-const row=(g,n)=>{const d=el('div',null,'cr'),s=el('select'),i=el('input'),x=el('button','\u00d7');for(const v of['PSA','CGC','BGS','SGC'])s.append(el('option',v));s.value=g||'PSA';s.setAttribute('aria-label','Graded by');i.value=n||'';i.inputMode='numeric';i.setAttribute('aria-label','Cert number');i.placeholder='Cert number';x.type='button';x.setAttribute('aria-label','Remove this number');x.onclick=()=>{d.remove();if(!$('crs').children.length)$('ce').close()};d.append(s,i,x);return d};
+const row=(g,n,on)=>{const d=el('div',null,'cr'),s=el('select'),i=el('input'),x=el('button','\u00d7');for(const v of['PSA','CGC','BGS','SGC'])s.append(el('option',v));s.value=g||'PSA';s.setAttribute('aria-label','Graded by');i.value=n||'';i.inputMode='numeric';i.setAttribute('aria-label','Cert number');i.placeholder='Cert number';x.type='button';x.setAttribute('aria-label','Remove this number');x.onclick=()=>{d.remove();if(!$('crs').children.length)$('ce').close()};const l=el('label',null,'check'),k=el('input');k.type='checkbox';k.checked=!!on;l.append(k,'Listed on eBay');d.append(s,i,x,l);return d};
 function check(list,note){$('ch').textContent=note||'Type the number printed on the label. PSA and CGC cards fill in on their own within a few minutes.';$('crs').replaceChildren(...(list.length?list:[{}]).map(c=>row(c.grader,c.cert)));if(!$('ce').open)$('ce').showModal();if(!list.length)$('crs').querySelector('input').focus()}
 $('byCert').onclick=()=>check([]);$('cmore').onclick=()=>$('crs').append(row($('crs').lastElementChild?.querySelector('select').value));$('cx').onclick=()=>$('ce').close();
 $('cf').onsubmit=async e=>{e.preventDefault();
-  const n=[...$('crs').children].map(d=>({grader:d.querySelector('select').value,cert:d.querySelector('input').value.replace(/\D/g,'')})).filter(c=>c.cert);
+  const n=[...$('crs').children].map(d=>({grader:d.querySelector('select').value,cert:d.querySelector('input').value.replace(/\D/g,''),listed:d.querySelector('[type=checkbox]').checked})).filter(c=>c.cert);
   if(!n.length||n.some(c=>c.cert.length<6||c.cert.length>14)){$('ch').textContent='Check the number. It should have 6 to 14 digits.';return}
   const have=c=>cards.some(x=>x.grader===c.grader&&x.cert===c.cert),seen=new Set(),fresh=n.filter(c=>{const k=c.grader+c.cert;if(have(c)||seen.has(k))return false;seen.add(k);return true}),auto=fresh.filter(c=>c.grader==='PSA'||c.grader==='CGC'),hand=fresh.filter(c=>!auto.includes(c)),dup=n.length-fresh.length;
   $('cs').disabled=true;
-  try{if(auto.length)await db.add(auto.map(c=>['cert-'+c.grader.toLowerCase()+'-'+c.cert,{name:c.grader+' cert '+c.cert,set:'',number:'',year:'',grader:c.grader,grade:'',variety:'',lang:'English',cert:c.cert,pristine:false,paid:null,manual:null,ask:null,match:null,last:null,pending:true,added:new Date().toISOString()}]));
+  try{if(auto.length)await db.add(auto.map(c=>['cert-'+c.grader.toLowerCase()+'-'+c.cert,{name:c.grader+' cert '+c.cert,set:'',number:'',year:'',grader:c.grader,grade:'',variety:'',lang:'English',cert:c.cert,pristine:false,paid:null,manual:null,ask:null,match:null,last:null,listed:c.listed,pending:true,added:new Date().toISOString()}]));
     $('ce').close();say([auto.length?auto.length+(auto.length===1?' card added. Its details will':' cards added. Their details will')+' appear in a few minutes.':'',dup?dup+' already in your inventory.':''].filter(Boolean).join(' '),['Scan another',()=>{say('');Scan.open(found)}]);
     if(hand.length){queue.push(...hand.map(c=>({name:'',set:'',number:'',year:'',grade:'',variety:'',lang:'English',paid:null,manual:null,ask:null,...c})));open(queue.shift(),'Type in the details for this card. '+hand[0].grader+' has no free lookup.')}
   }catch(x){$('ch').textContent='That did not save. '+(x.say||'Check your connection and try again.')}
@@ -186,8 +193,8 @@ document.querySelector('.seg').onclick=e=>{if(e.target.dataset.d){range=+e.targe
 $('cc').onclick=()=>$('cd').close();const ro=new ResizeObserver(()=>plot());ro.observe($('plot'));
 
 $('hand').onclick=()=>open(null);$('q').oninput=draw;$('sort').onchange=draw;
-$('csv').onclick=async()=>{const h=['Name','Number','Set','Year','Version','Language','Grader','Grade','Pristine','Cert','Paid','Value','Value from','Asking price','Listing'],q=v=>{v=String(v??'');if(/^[=+\-@]/.test(v))v="'"+v;return'"'+v.replace(/"/g,'""')+'"'};
-  const rows=cards.map(c=>{const x=worth(c);return[c.name,c.number,c.set,c.year,c.variety,c.lang,c.grader,c.grade,c.pristine?'Yes':'',c.cert,c.paid,x&&x.v,x&&x.why,c.ask,link(c)].map(q).join(',')});
+$('csv').onclick=async()=>{const h=['Name','Number','Set','Year','Version','Language','Grader','Grade','Pristine','Cert','Paid','Value','Value from','Asking price','On eBay','Listing'],q=v=>{v=String(v??'');if(/^[=+\-@]/.test(v))v="'"+v;return'"'+v.replace(/"/g,'""')+'"'};
+  const rows=cards.map(c=>{const x=worth(c);return[c.name,c.number,c.set,c.year,c.variety,c.lang,c.grader,c.grade,c.pristine?'Yes':'',c.cert,c.paid,x&&x.v,x&&x.why,c.ask,onEbay(c)?'Yes':'',link(c)].map(q).join(',')});
   try{await downloads.save({filename:'graded-cards.csv',data:h.map(q).join(',')+'\n'+rows.join('\n')})}catch(e){say('The spreadsheet was not saved.')}};
 
 /* ---- start, once the lock is open ---- */
