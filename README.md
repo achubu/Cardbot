@@ -40,7 +40,11 @@ Each pretend buy or sale is posted to the **Card bot alerts** issue, and GitHub 
 
 It posts to the **Fanatics deal alerts** issue when a price is at least 25% and $5 under recent real sales of the same card and grade. It checks past Fanatics Collect sales first (adding the 20% premium to auction prices), then eBay, and uses the lower value. It skips a card when a better-graded copy costs about the same. It never buys. Edit `WATCHES` in the file to change what it looks for.
 
-It needs two secrets: `CRAWLORA_KEY` for Fanatics listings and sales, and `COMPSAPI_KEY` for eBay sales. The free CompsAPI plan is shared: 78 lookups a month for this, 20 for the paper bot.
+It needs two secrets: `CRAWLORA_KEY` for Fanatics listings and sales, and `COMPSAPI_KEY` for eBay sales. The free CompsAPI plan is shared: 88 lookups a month for this, 10 for the paper bot.
+
+## Watch list
+
+`watch_cards.json` lists specific graded cards to watch. Each scan searches eBay Buy It Now for all of them, and refreshes Fanatics listings and past sales for a few in turn. A match at 25% or more under its typical sale price is posted to the same alerts issue. A card needs at least 3 sales in the past year before it can be judged.
 
 ## eBay deals (off until approved)
 

@@ -21,6 +21,7 @@ import zoneinfo
 
 from bot import Api, ApiError
 import ebay
+import watch
 
 # What to look for. Every word in "need" must be in the title.
 WATCHES = [
@@ -49,7 +50,7 @@ SETTINGS = {
     "alerts_per_scan": 10,
     "sale_checks_per_scan": 30,  # most Fanatics past-sale lookups in one scan
     "lookups_per_scan": 6,    # most eBay lookups in one scan
-    "lookups_per_month": 78,  # of the 100 on the free plan; bot.py has the rest
+    "lookups_per_month": 88,  # of the 100 on the free plan; bot.py has the rest
     "credits_per_month": 1800,  # of Crawlora's 2,000 on the free plan
 }
 STATE = "charizard.json"
@@ -189,8 +190,10 @@ def quality(grader, grade, title):
 
 
 class Watcher:
-    list_api, words = LIST_API, staticmethod(tokens)
+    list_api, sales_api, words = LIST_API, SALES_API, staticmethod(tokens)
+    money = staticmethod(money)
     pool, identity = staticmethod(pool), staticmethod(identity)
+    watchlist = None  # set in main()
     ebay = None  # set in main() once the eBay keys exist
 
     def __init__(self, state, fetch, s=SETTINGS, clock=time.time, log=print):
@@ -212,7 +215,9 @@ class Watcher:
         now = datetime.datetime.fromtimestamp(self.now(), datetime.timezone.utc)
         end = (now.replace(day=1) + datetime.timedelta(days=32)).replace(day=1)
         scans = max(1, (end - now).days * len(self.s["scan_hours"]))
-        spare = self.left(kind) - ((4 if self.ebay else 2) * len(WATCHES) * scans if kind == "credits" else 0)
+        # The watch list needs 8 credits and 1 eBay lookup of its own each scan.
+        kept = (8 if kind == "credits" else 1) * scans if self.watchlist else 0
+        spare = self.left(kind) - kept - ((4 if self.ebay else 2) * len(WATCHES) * scans if kind == "credits" else 0)
         most = self.s["lookups_per_scan" if kind == "calls" else "sale_checks_per_scan"]
         return min(most, max(1, 2 * -(-spare // scans)))
 
@@ -473,10 +478,11 @@ class Watcher:
         return ("\n\n".join(parts) +
                 "\n\nBefore tax and shipping. Check the card and version before you buy.")
 
-    def alert(self, deals, post, user, ebay_deals=()):
+    def alert(self, deals, post, user, ebay_deals=(), watch_deals=()):
         number = self.state.get("issue")
         text_of_deals = "\n\n".join(
-            ([self.ebay.message(ebay_deals)] if ebay_deals else [])
+            ([self.watchlist.message(watch_deals)] if watch_deals else [])
+            + ([self.ebay.message(ebay_deals)] if ebay_deals else [])
             + ([self.message(deals)] if deals else []))
         if text_of_deals:
             body = {"body": f"@{user}\n\n{text_of_deals}"}
@@ -492,6 +498,8 @@ class Watcher:
             self.state["issue"] = made["number"]
         for x, *_ in deals:
             self.state["sent"][x["id"]] = {"price": x["price"], "ts": self.now()}
+        for d in watch_deals:
+            self.state["watch_sent"][d["id"]] = self.now()
         for d in ebay_deals:
             self.state["ebay_sent"][d["id"]] = self.now()
 
@@ -524,6 +532,7 @@ def main():
 
     w = Watcher(state, fetch)
     app = [os.environ.get(k, "").strip() for k in ("EBAY_CLIENT_ID", "EBAY_CLIENT_SECRET")]
+    search = None
     if all(app):
         site, token = Api("https://api.ebay.com", 1), []
 
@@ -537,16 +546,20 @@ def main():
             w, WATCHES, lambda watch, sale, listing: (
                 same_card(sale, listing) if watch["need"] == ["charizard"]
                 else same_game_card(watch, sale, listing)), search)
+    w.watchlist = watch.WatchList(w, search)
     try:
         if sys.argv[1] == "preview":
             for x, value, note in w.scan():
                 print(f"  WOULD ALERT ${x['price']:,.0f} vs ${value:,.0f} {x['title']} ({note})")
             for d in w.ebay.scan() if w.ebay else ():
                 print(f"  WOULD ALERT eBay ${d['cost']:,.0f} vs ${d['value']:,.0f} {d['title']}")
+            for d in w.watchlist.scan():
+                print(f"  WOULD ALERT watch ${d['cost']:,.0f} vs ${d['value']:,.0f} "
+                      f"{d['card']['name']} {d['card']['grader']} {d['card']['grade']} {d['url']}")
         elif w.due():
             deals = w.scan()
             w.alert(deals, post, os.environ["GITHUB_REPOSITORY"].split("/")[0],
-                    w.ebay.scan() if w.ebay else ())
+                    w.ebay.scan() if w.ebay else (), w.watchlist.scan())
         else:
             print("No scan due yet")
     finally:  # always keep the lookup counts, even after an error
