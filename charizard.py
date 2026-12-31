@@ -8,6 +8,7 @@ from CompsAPI. It does not use your Fanatics account.
 
   python3 charizard.py scan      scan if one is due, and send alerts
   python3 charizard.py preview   scan now and print values, without alerts
+  python3 charizard.py nearby    look up sales of nearby grades for the watch list
 """
 import datetime
 import json
@@ -512,7 +513,7 @@ class Watcher:
 
 
 def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in ("scan", "preview"):
+    if len(sys.argv) != 2 or sys.argv[1] not in ("scan", "preview", "nearby"):
         sys.exit(__doc__)
     keys = {"calls": os.environ.get("COMPSAPI_KEY", "").strip(),
             "credits": os.environ.get("CRAWLORA_KEY", "").strip()}
