@@ -5,10 +5,12 @@ already listed. Sellers do not always type the cert number, so it is also read f
 listing's photos: first the QR code or barcode, then the printed number. Each listing's
 photos are only read once. It uses eBay's official Browse API and never changes a listing.
 """
+import importlib
 import io
 import json
 import os
 import re
+import site
 import subprocess
 import sys
 import urllib.parse
@@ -123,6 +125,9 @@ def install():
     subprocess.run("sudo apt-get update -qq; sudo apt-get install -yqq tesseract-ocr > /dev/null && "
                    f"{sys.executable} -m pip install -q --break-system-packages zxing-cpp pillow numpy pytesseract",
                    shell=True, check=True)
+    # Python only looks for a new personal package folder when it starts.
+    site.addsitedir(site.getusersitepackages())
+    importlib.invalidate_caches()
 
 
 def main(path):
@@ -133,13 +138,13 @@ def main(path):
         before = []
     rows = before   # if anything fails, the page keeps the last good list
     try:
-        site, app = Api("https://api.ebay.com", .2), [
+        api, app = Api("https://api.ebay.com", .2), [
             os.environ.get(k, "").strip() for k in ("EBAY_CLIENT_ID", "EBAY_CLIENT_SECRET")]
         if not all(app):
             raise ApiError("the eBay keys are missing")
-        head = {"Authorization": "Bearer " + ebay.login(site.send, *app),
+        head = {"Authorization": "Bearer " + ebay.login(api.send, *app),
                 "X-EBAY-C-MARKETPLACE-ID": "EBAY_US"}
-        rows = build(lambda url: site.send(url, "eBay shop", headers=head), before, ready=install)
+        rows = build(lambda url: api.send(url, "eBay shop", headers=head), before, ready=install)
     except Exception as e:   # the inventory page must still go out
         print(f"eBay shop: kept the last list, {type(e).__name__}: {e}")
     if rows:
