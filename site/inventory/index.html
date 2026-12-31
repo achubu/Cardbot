@@ -24,7 +24,7 @@ h1{font-size:1.5rem;font-weight:600}
 .big{font-size:clamp(3.4rem,17vw,5.5rem);font-weight:700;margin-top:10px;font-variant-numeric:tabular-nums}
 header p{margin:4px 0 0}
 .acts{display:flex;flex-wrap:wrap;gap:10px;margin-top:20px}
-button,.btn{font:600 1rem Barlow,system-ui,sans-serif;min-height:48px;padding:0 18px;border:0;border-radius:8px;background:var(--panel);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+button,.btn{font:600 1rem Barlow,system-ui,sans-serif;min-height:48px;padding:0 18px;border:0;border-radius:8px;background:var(--panel);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
 .main{background:var(--sun);color:#0d1433}
 header .second{background:#0c29a6;color:#fff}
 button:disabled{opacity:.5;cursor:default}
@@ -101,6 +101,7 @@ body.locked>:not(#lock){display:none!important}
 <p id="sum">Loading your cards</p>
 <div class="acts">
 <button class="main" id="scanBtn">Scan a slab</button>
+<a class="btn second" id="ai" href="https://claude.ai/artifact/Xd52rcZNun5eH5wcmsyRPz" target="_blank" rel="noopener">Scan with Claude</a>
 <button class="second" id="byCert">Add by cert number</button>
 <button class="second" id="hand">Type it in</button>
 <button class="second" id="lockBtn">Lock</button>

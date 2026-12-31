@@ -36,6 +36,7 @@ function save(message,change){const p=chain.then(async()=>{for(let n=0;;n++){con
 const store={
   watch(f,g){tell=f;oops=g;refresh()},
   add:list=>save('Add cards [lookup]',m=>{for(const[id,d]of list)m[id]??=d}),
+  fill:list=>save('Add scanned cards',m=>{for(const[id,d]of list){m[id]={...m[id],...d};delete m[id].pending;delete m[id].note}}),
   patch:(message,list)=>save(message,m=>{for(const[id,d]of list)if(m[id])Object.assign(m[id],d)}),
   /* Move a scanned card's own facts onto the listed card, then drop the double. */
   combine:list=>save('Combine scanned cards with their listings',m=>{for(const[from,to]of list){const a=m[from],b=m[to];if(!a||!b)continue;b.cert=a.cert;b.listed=true;for(const k of['paid','manual','log','pop','psa'])if(b[k]==null&&a[k]!=null)b[k]=a[k];delete m[from]}}),
