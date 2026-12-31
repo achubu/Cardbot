@@ -19,7 +19,7 @@ jobs:
       COMPSAPI_KEY: ${{ secrets.COMPSAPI_KEY || secrets.COMPS_APIKEY }}
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.retry.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
       - name: Load saved results
@@ -80,4 +80,11 @@ jobs:
         with:
           path: site
       - id: deploy
+        uses: actions/deploy-pages@v5
+        continue-on-error: true   # GitHub sometimes hiccups here, so try again below
+      - name: Wait before retrying
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 60
+      - id: retry
+        if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v5
