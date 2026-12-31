@@ -95,15 +95,24 @@ class SalesPool:
         return out["items"], 1
 
     def trawl(self, q, grader, grade, days):
+        """Trawl wants every word to match, so if nothing comes back, try again
+        without the card number. Empty searches are free, and the bots check each
+        title themselves."""
         since = datetime.datetime.fromtimestamp(self.now() - days * 86400, datetime.timezone.utc)
-        out = self.send(TRAWL + "?" + urllib.parse.urlencode(
-            {"query": q, "grader": grader, "grade": grade, "site": "EBAY_US",
-             "date_from": f"{since:%Y-%m-%d}", "max_pages": 1}),
-            "eBay sales", {"x-api-key": self.keys["trawl"]})
-        if out is None:
-            return [], 0  # nothing found, not charged
-        if not isinstance(out.get("results"), list):
-            raise ApiError("unexpected response")
-        return [{"item_id": x.get("item_id"), "title": x.get("title"),
-                 "price": x.get("sale_price"), "last_sold": x.get("date_sold")}
-                for x in out["results"]], int(out.get("credits_charged") or 0)
+        plain = " ".join(w for w in q.split() if not any(c.isdigit() for c in w))
+        cost = 0
+        for words in [q] + ([plain] if plain != q and len(plain.split()) >= 2 else []):
+            out = self.send(TRAWL + "?" + urllib.parse.urlencode(
+                {"query": words, "grader": grader, "grade": grade, "site": "EBAY_US",
+                 "date_from": f"{since:%Y-%m-%d}", "max_pages": 1}),
+                "eBay sales", {"x-api-key": self.keys["trawl"]})
+            if out is None:
+                continue  # nothing found
+            if not isinstance(out.get("results"), list):
+                raise ApiError("unexpected response")
+            cost += int(out.get("credits_charged") or 0)
+            if out["results"]:
+                return [{"item_id": x.get("item_id"), "title": x.get("title"),
+                         "price": x.get("sale_price"), "last_sold": x.get("date_sold")}
+                        for x in out["results"]], cost
+        return [], cost
