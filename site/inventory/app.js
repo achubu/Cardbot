@@ -40,10 +40,12 @@ function find(c){
 const best=h=>h[0]&&h[0].num&&!h[0].off.length&&h[0].score>=2.4?h[0].p:null;
 /* Sales from PSA's cert page, for cards that have few others. PSA files them by card and grade. */
 const psaSales=c=>(c.sales||[]).map(x=>[x[0],x[1],x[2]||'eBay']);
+/* One or two sales far above what better copies sell for are not a price. */
+function odd(c,v,n){if(n>2||!+c.grade)return false;const up=nearby(c).filter(o=>parseFloat(o.g.split(' ')[1])>=+c.grade&&(o.g.startsWith(c.grader)||o.g.startsWith('PSA'))).map(o=>o.v);return up.length>0&&v>Math.max(...up)*1.8}
 function worth(c){
   if(c.manual!=null)return{v:c.manual,why:'Your own value'};
   const m=c.match&&(byKey.get(c.match)||c.last),w=byCard.get(c.id),p=w&&(!m||w.n>=m.n)?w:m;
-  const h=(!p||p.n<3)?psaSales(c):[];if(h.length>(p?p.n:0))return{v:mid(h.map(x=>x[1])),why:(h.length===1?'1 sale':h.length+' sales')+' from PSA, last '+new Date(h[h.length-1][0]*864e5).toISOString().slice(0,10),p:{h,n:h.length,s:'eBay'}};
+  const h=(!p||p.n<3)?psaSales(c):[];if(h.length>(p?p.n:0)&&!odd(c,mid(h.map(x=>x[1])),h.length))return{v:mid(h.map(x=>x[1])),why:(h.length===1?'1 sale':h.length+' sales')+(c.grader==='PSA'?' from PSA':'')+', last '+new Date(h[h.length-1][0]*864e5).toISOString().slice(0,10),p:{h,n:h.length,s:'eBay'}};
   return p?{v:p.v,why:(p.n===1?'1 sale':p.n+' sales')+', last '+p.d,p}:null;
 }
 /* Cards that came from the eBay shop count as listed until you say otherwise. */
@@ -62,8 +64,9 @@ const nice=t=>t.replace(/\b[a-z]/g,m=>m.toUpperCase()).replace(/\b(Gx|Ex|Vmax|Vs
 /* ---- nearby grades and CGC population: shown for comparison, never used as the value ---- */
 /* Middle of the 5 latest sales, so an old spike does not hide where prices are now. */
 const recent=a=>mid([...a].sort((x,y)=>x.d-y.d).slice(-5).map(p=>p.v));
-const nearby=c=>{const m=new Map();for(const[d,v,,g]of(extra.get(c.id)||{}).near||[]){const o=m.get(g)||{g,p:[],d:0};o.p.push([d,v]);o.d=Math.max(o.d,d);m.set(g,o)}const n=o=>parseFloat(o.g.split(' ')[1])+(/Pristine/.test(o.g)?.1:0);return[...m.values()].map(o=>({...o,v:recent(o.p.map(([d,v])=>({d,v}))),n:o.p.length})).sort((a,b)=>n(a)-n(b)||a.g.localeCompare(b.g))};
-const nearPts=(c,g)=>((extra.get(c.id)||{}).near||[]).filter(h=>!g||h[3]===g).map(h=>({d:h[0],v:h[1],s:h[2],g:h[3]})).sort((a,b)=>a.d-b.d);
+const nearOf=c=>(extra.get(c.id)||{}).near||c.near||[];
+const nearby=c=>{const m=new Map();for(const[d,v,,g]of nearOf(c)){const o=m.get(g)||{g,p:[],d:0};o.p.push([d,v]);o.d=Math.max(o.d,d);m.set(g,o)}const n=o=>parseFloat(o.g.split(' ')[1])+(/Pristine/.test(o.g)?.1:0);return[...m.values()].map(o=>({...o,v:recent(o.p.map(([d,v])=>({d,v}))),n:o.p.length})).sort((a,b)=>n(a)-n(b)||a.g.localeCompare(b.g))};
+const nearPts=(c,g)=>(nearOf(c)).filter(h=>!g||h[3]===g).map(h=>({d:h[0],v:h[1],s:h[2],g:h[3]})).sort((a,b)=>a.d-b.d);
 /* The trend: sales are grouped into equal stretches of time, and the line joins each
    group's middle price, so one odd sale does not bend it. */
 function trend(P,from,to,parts=12){const w=(to-from)/parts,m=new Map();for(const p of P){const k=Math.min(parts-1,Math.max(0,Math.floor((p.d-from)/w)));if(!m.has(k))m.set(k,[]);m.get(k).push(p)}
@@ -91,6 +94,7 @@ function pop(c){const p=(extra.get(c.id)||{}).pop;if(!p)return null;
   else line='CGC pop: '+all+' graded, '+span(p.v.map(v=>v.by.reduce((n,b)=>n+(/10$/.test(b[0])?b[1]:0),0)))+(' at 10');
   return{line:line+(p.sure?'':many?' (more than one version fits)':' (likely match)'),p}}
 
+const cpLine=c=>c.grader+' pop: '+c.cp.at.toLocaleString()+' at '+gradeName(c)+', '+c.cp.hi.toLocaleString()+' higher, '+c.cp.t.toLocaleString()+' graded';
 const psaLine=c=>'PSA pop: '+c.psa.at.toLocaleString()+' at '+c.grade+', '+c.psa.hi.toLocaleString()+' higher';
 
 /* ---- list ---- */
@@ -109,7 +113,7 @@ function draw(){
     const li=el('li'),b=el('button',null,'card'),s=el('div',null,'slab '+c.grader),m=el('div'),v=el('div',x?usd(x.v):'No price','val');
     s.append(el('span',c.grader==='Raw'?'Raw':c.grader),el('b',c.grade==='Authentic'?'Auth':c.grade||'\u2013'));
     m.append(el('div',c.name+(c.number?' #'+c.number.replace(/^#/,''):''),'nm'),el('small',[c.year,c.set,c.variety,c.pristine?'Pristine':'',c.lang!=='English'?c.lang:''].filter(Boolean).join(', ')));
-    const hint=!x&&!c.pending&&find(c).length;m.append(el('small',c.pending?c.note||'Waiting for card details':x?x.why:hint?'Possible match, tap to check':c.grader==='Raw'?'Not graded':'No recorded sales yet'));const nb=nearby(c),pp=pop(c);if(c.psa)m.append(el('small',psaLine(c)));if(pp)m.append(el('small',pp.line));if(onEbay(c))m.append(el('span','On eBay'+(c.ask!=null?', '+usd(c.ask):''),'tag'));else if(c.ask!=null)m.append(el('small','Asking '+usd(c.ask)));
+    const hint=!x&&!c.pending&&find(c).length;m.append(el('small',c.pending?c.note||'Waiting for card details':x?x.why:hint?'Possible match, tap to check':c.grader==='Raw'?'Not graded':(c.sales||[]).length?'Sold for '+c.sales.map(x=>usd(x[1])).join(' and ')+', which looks out of line':'No recorded sales yet'));const nb=nearby(c),pp=pop(c);if(c.psa)m.append(el('small',psaLine(c)));if(c.cp&&!pp)m.append(el('small',cpLine(c)));if(pp)m.append(el('small',pp.line));if(onEbay(c))m.append(el('span','On eBay'+(c.ask!=null?', '+usd(c.ask):''),'tag'));else if(c.ask!=null)m.append(el('small','Asking '+usd(c.ask)));
     if(x&&c.paid!=null){const d=x.v-c.paid;v.append(el('small',usd(d,true),d>=0?'up':'down'))}
     b.append(s,m,v);b.onclick=()=>open(c);const k=el('button',null,'chart');k.setAttribute('aria-label','Price chart for '+c.name);k.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v16h16M8 15l4-5 3 3 5-7"/></svg>';k.onclick=()=>chart(c);li.className='item'+(onEbay(c)?' gold':'');li.append(b,k);const go=jump(c);if(go)li.append(go);if(nb.length){const t=el('div',null,'gs');t.setAttribute('role','group');t.setAttribute('aria-label','Other grades of '+c.name);t.append(...nb.map(o=>tile(c,o)));li.append(t)}return li}));
   if(cards.length&&!rows.length)$('list').append(el('li','No cards to show here.'));
@@ -147,7 +151,7 @@ $('f').onsubmit=async e=>{e.preventDefault();
   if(dup&&$('save').dataset.ok!==c.cert){$('dn').replaceChildren(el('p','You already saved cert '+c.cert+'. Tap save again to keep both.','warn'));$('save').dataset.ok=c.cert;$('dlg').scrollTop=0;return}
   const wait=!(cur&&cur.id)&&c.cert&&cards.find(x=>x.pending&&x.cert===c.cert&&x.grader===c.grader);if(wait)cur={...wait};
   const id=cur&&cur.id||Date.now().toString(36)+Math.random().toString(36).slice(2,7);
-  const same=cur&&cur.cert===c.cert&&cur.grader===c.grader,d={...(same&&cur.psa&&cur.grade===c.grade?{psa:cur.psa}:{}),...(same&&cur.pop?{pop:cur.pop}:{}),...(same&&cur.sales&&cur.grade===c.grade?{sales:cur.sales,read:cur.read}:{}),...(cur&&cur.log?{log:cur.log}:{}),...c,match:chosen,last:p?{v:p.v,n:p.n,d:p.d}:chosen&&cur&&cur.last||null,added:cur&&cur.id?cur.added||'':new Date().toISOString()};
+  const same=cur&&cur.cert===c.cert&&cur.grader===c.grader,d={...(same&&cur.psa&&cur.grade===c.grade?{psa:cur.psa}:{}),...(same&&cur.pop?{pop:cur.pop}:{}),...(same&&cur.grade===c.grade&&!!cur.pristine===!!c.pristine?Object.fromEntries(['sales','read','near','looked','cp'].filter(k=>cur[k]!=null).map(k=>[k,cur[k]])):{}),...(cur&&cur.log?{log:cur.log}:{}),...c,match:chosen,last:p?{v:p.v,n:p.n,d:p.d}:chosen&&cur&&cur.last||null,added:cur&&cur.id?cur.added||'':new Date().toISOString()};
   $('save').disabled=true;
   try{await db.doc('cards/'+id).set(d);say('Saved '+c.name+'.');next()}catch(x){$('dn').replaceChildren(el('p','That did not save. Check your connection and try again.','warn'));$('dlg').scrollTop=0}
   $('save').disabled=false;
@@ -181,14 +185,14 @@ const row=(g,n,on,info)=>{const d=el('div',null,'cr'),s=el('select'),i=el('input
     if(m&&m.sure){if(m.x.g&&m.x.g!==s.value)s.value=m.x.g;k.checked=true;o.textContent='Found in your eBay shop: '+m.x.t+(m.x.p?', '+usd(m.x.p):'')+'.'+(e?bare(e.cert)===bare(i.value)?' Already in your inventory.':' It is in your inventory, so this adds the cert number to that card.':'')}
     else{if(d.auto)k.checked=!!on;o.textContent=done?done.pending&&info?'This fills in the details that are missing.':'Already in your inventory.':m?'Might be your listing: '+m.x.t+'. Its photo was hard to read, so tick the box if it is the same card.':shop.length&&bare(i.value).length>6?'Not found in your eBay shop.':''}
     d.auto=!!d.hit};i.oninput=look;s.onchange=look;look();return d};
-function check(list,note){$('ch').textContent=note||'Type the number printed on the label. PSA and CGC cards fill in on their own within a few minutes.';$('crs').replaceChildren(...(list.length?list:[{}]).map(c=>row(c.grader,c.cert,false,c.info)));if(!$('ce').open)$('ce').showModal();if(!list.length)$('crs').querySelector('input').focus()}
+function check(list,note){$('ch').textContent=note||'Type the number printed on the label. CGC and SGC cards fill in within a few minutes, and PSA cards overnight.';$('crs').replaceChildren(...(list.length?list:[{}]).map(c=>row(c.grader,c.cert,false,c.info)));if(!$('ce').open)$('ce').showModal();if(!list.length)$('crs').querySelector('input').focus()}
 $('byCert').onclick=()=>check([]);$('cmore').onclick=()=>$('crs').append(row($('crs').lastElementChild?.querySelector('select').value));$('cx').onclick=()=>$('ce').close();
 $('cf').onsubmit=async e=>{e.preventDefault();
   const n=[...$('crs').children].map(d=>({grader:d.querySelector('select').value,cert:d.querySelector('input').value.replace(/\D/g,''),listed:d.querySelector('[type=checkbox]').checked,hit:d.hit,info:d.info})).filter(c=>c.cert||c.info);
   if(!n.length||n.some(c=>c.cert.length<6||c.cert.length>14)){$('ch').textContent='Check the number. It should have 6 to 14 digits.';return}
   /* Cards read by Claude arrive with their details, so they need no lookup. */
   const full=n.filter(c=>{if(!c.info||!c.info.name)return false;const e=c.hit&&owned(c.hit);if(e&&!e.pending)return false;const old=cards.find(x=>x.grader===c.grader&&bare(x.cert)===bare(c.cert));if(old&&!old.pending)return false;c.done=true;c.old=old;return true});
-  const link2=n.filter(c=>{const e=c.hit&&owned(c.hit);if(!e||bare(e.cert)===bare(c.cert))return false;c.own=e;return true}),have=c=>cards.some(x=>x.grader===c.grader&&bare(x.cert)===bare(c.cert)),seen=new Set(),fresh=n.filter(c=>{const k=c.grader+c.cert;if(c.done||c.own||have(c)||seen.has(k))return false;seen.add(k);return true}),auto=fresh.filter(c=>c.grader==='PSA'||c.grader==='CGC'),hand=fresh.filter(c=>!auto.includes(c)),dup=n.length-fresh.length-link2.length-full.length;
+  const link2=n.filter(c=>{const e=c.hit&&owned(c.hit);if(!e||bare(e.cert)===bare(c.cert))return false;c.own=e;return true}),have=c=>cards.some(x=>x.grader===c.grader&&bare(x.cert)===bare(c.cert)),seen=new Set(),fresh=n.filter(c=>{const k=c.grader+c.cert;if(c.done||c.own||have(c)||seen.has(k))return false;seen.add(k);return true}),auto=fresh.filter(c=>c.grader!=='BGS'),hand=fresh.filter(c=>!auto.includes(c)),dup=n.length-fresh.length-link2.length-full.length;
   $('cs').disabled=true;
   try{if(full.length)await db.fill(full.map(c=>{const d={...c.info,grader:c.grader,cert:c.cert,pristine:!!c.info.pristine&&c.grader!=='PSA',listed:c.listed,...(c.hit&&c.listed?{url:itm(c.hit)}:c.hit?{skip:c.hit.id}:{}),...(c.hit&&c.listed&&c.hit.p?{ask:c.hit.p}:{}),added:c.old&&c.old.added||new Date().toISOString()},b=best(find(d));if(b){d.match=key(b);d.last={v:b.v,n:b.n,d:b.d}}return[c.old?c.old.id:'cert-'+c.grader.toLowerCase()+'-'+c.cert,d]}));
     if(link2.length)await db.patch('Add cert numbers',link2.map(c=>[c.own.id,{cert:c.cert,listed:c.listed}]));
@@ -233,7 +237,7 @@ function plot(){
   $('go').replaceChildren(...searches(c,focus).map(([t,u])=>{const a=el('a',t,'btn');a.href=u;a.target='_blank';a.rel='noopener';return a}));$('gow').hidden=!$('go').children.length;
   svg.replaceChildren();svg.setAttribute('viewBox',`0 0 ${W} ${H}`);const add=draws(svg);
   /* A few freak sales must not squash everything else: they are marked at the top edge. */
-  const q9=V[Math.floor(V.length*.94)]||0,cap=V.length>11&&V[V.length-1]>q9*1.5?q9*1.12:Infinity,big=Math.max(0,...V.filter(v=>v<=cap)),far=big&&lines.ask!=null&&lines.ask>big*1.8;
+  const q9=V[Math.floor(V.length*.94)]||0,cap=V.length>11&&V[V.length-1]>q9*1.5?q9*1.12:Infinity,seen=few?sets.flatMap(s=>(s.P.length>3?trend(s.P,now-range,now,range>100?12:8):s.P).map(p=>p.v)):V,big=Math.max(0,...seen.filter(v=>v<=cap)),far=big&&lines.ask!=null&&lines.ask>big*1.8;
   const marks=[[far?null:lines.ask,'Asking'],[lines.paid!=null&&big&&lines.paid>big*1.8?null:lines.paid,'Paid']].filter(m=>m[0]!=null);
   let top=Math.max(1,big,...marks.map(m=>m[0]))*1.03;const st=[1,2,2.5,5,10].map(m=>m*10**Math.floor(Math.log10(top/3))).find(s=>top/s<=5.2)||top/3;top=Math.ceil(top/st)*st;
   const X=d=>L+(W-L-R)*(d-now+range)/range,Y=v=>T+(H-T-B)*(1-Math.min(v,top)/top),short=v=>'$'+(v>=1000?(v/1000).toFixed(v%1000?1:0)+'k':v%1?v.toFixed(1):v);
@@ -258,7 +262,7 @@ function plot(){
   svg.onpointerdown=svg.onpointermove=near;svg.onkeydown=e=>{const s={ArrowRight:1,ArrowLeft:-1}[e.key];if(!s||!every.length)return;e.preventDefault();at=at<0?every.length-1:Math.min(every.length-1,Math.max(0,at+s));say2(every[at])};say2(null);
   const table=(id,h,rows,note)=>{const b=$(id);b.replaceChildren();if(!rows.length)return;b.append(el('div',h,'nm'));const u=el('ul');for(const[a,z,w]of rows){const li=el('li',null,'pick'),t=el('span',a);if(w!=null){const k=el('i');k.style.cssText='display:block;height:6px;border-radius:3px;margin-top:4px;background:var(--ink);width:'+Math.max(1,w*100)+'%';t.append(k)}li.append(t,el('b',z));u.append(li)}b.append(u);if(note)b.append(el('small',note))};
   const nb2=nearby(c).map(o=>o.v);table('cn2','Nearby grades, past year',nearby(c).map(o=>[o.g+', '+(o.n===1?'1 sale':o.n+' sales')+', last '+iso(o.d),usd(o.v)]),'Same card, up to one grade higher or lower. Prices are the middle of the 5 latest sales. For comparison only, not counted in your total.'+(nb2.length&&Math.max(...nb2)>Math.min(...nb2)*8?' These prices vary a lot, so some may be a different version.':''));
-  const pp=pop(c);$('cp').replaceChildren(...(c.psa?[el('div',psaLine(c),'nm'),el('small','Checked '+iso(Date.parse(c.psa.d)/DAY)+'.')]:[]));if(pp){for(const[i,v]of pp.p.v.entries()){const d=el('div');d.id='cp'+i;$('cp').append(d);const top=Math.max(1,...v.by.map(b=>b[1]));table('cp'+i,'CGC population: '+v.t.toLocaleString()+' graded',v.by.map(b=>[b[0],b[1].toLocaleString(),b[1]/top]),v.n+'. Checked '+iso(Date.parse(v.d)/DAY)+'.')}if(!pp.p.sure)$('cp').prepend(el('small',pp.p.v.length>1?'CGC lists more than one version and does not say which is which, so all possible matches are shown.':'This is the closest match in CGC\u2019s report. Check the version.','warn'))}
+  const pp=pop(c);$('cp').replaceChildren(...(c.cp&&!pp?[el('div',cpLine(c),'nm'),el('small','Checked '+iso(Date.parse(c.cp.d)/DAY)+'.')]:c.psa?[el('div',psaLine(c),'nm'),el('small','Checked '+iso(Date.parse(c.psa.d)/DAY)+'.')]:[]));if(pp){for(const[i,v]of pp.p.v.entries()){const d=el('div');d.id='cp'+i;$('cp').append(d);const top=Math.max(1,...v.by.map(b=>b[1]));table('cp'+i,'CGC population: '+v.t.toLocaleString()+' graded',v.by.map(b=>[b[0],b[1].toLocaleString(),b[1]/top]),v.n+'. Checked '+iso(Date.parse(v.d)/DAY)+'.')}if(!pp.p.sure)$('cp').prepend(el('small',pp.p.v.length>1?'CGC lists more than one version and does not say which is which, so all possible matches are shown.':'This is the closest match in CGC\u2019s report. Check the version.','warn'))}
   const rows=all.filter(p=>p.d>=now-range).reverse().slice(0,12);
   $('ll').replaceChildren(...rows.map(p=>{const li=el('li',null,'pick'),s=el('span',iso(p.d)+', '+(p.s==='You'?'added by you':p.s));li.append(s,el('b',usd(p.v)));if(p.s==='You'){const b=el('button','Remove');b.style.minHeight='44px';b.onclick=()=>saveLog(c,(c.log||[]).filter((_,i)=>i!==p.i));li.append(b)}return li}));
 }
