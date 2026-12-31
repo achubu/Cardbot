@@ -19,6 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = {
     "fanatics_per_scan": 4,   # cards refreshed on Fanatics each scan (2 lookups each)
     "ebay_per_scan": 1,       # cards whose eBay sales are refreshed each scan
+    "ebay_with_trawl": 3,     # the same, once Trawl's larger free plan is set up
     "min_sales": 3,
     "sales_days": 365,
 }
@@ -118,11 +119,16 @@ class WatchList:
             except (KeyError, TypeError, ValueError):
                 continue
 
+    def ebay_turns(self):
+        pool = self.w.services
+        return self.s["ebay_with_trawl" if pool and "trawl" in pool.keys else "ebay_per_scan"]
+
     def scan(self):
         w, s, live, now = self.w, self.s, {}, self.w.now()
         graded = [c for c in self.cards if re.fullmatch(r"[\d.]+", c["grade"])]
         for kind, count, look in (("fanatics", s["fanatics_per_scan"], self.fanatics),
-                                  ("ebay", s["ebay_per_scan"], self.ebay_sales)):
+                                  ("ebay", self.ebay_turns() if w.left("calls") else 0,
+                                   self.ebay_sales)):
             cards, seen = self.turn(kind, count, graded)
             for card in cards:
                 try:

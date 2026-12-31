@@ -34,6 +34,7 @@ jobs:
       - name: Scan
         env:
           COMPSAPI_KEY: ${{ secrets.COMPSAPI_KEY || secrets.COMPS_APIKEY }}
+          TRAWL_KEY: ${{ secrets.TRAWL_KEY || secrets.TRAWL_API_KEY || secrets.TRAWLKEY }}
           CRAWLORA_KEY: ${{ secrets.CRAWLORA_KEY || secrets.CRAWLORA_API_KEY || secrets.CRAWLORAKEY }}
           EBAY_CLIENT_ID: ${{ secrets.EBAY_CLIENT_ID }}
           EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}

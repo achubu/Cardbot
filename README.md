@@ -50,6 +50,10 @@ It needs two secrets: `CRAWLORA_KEY` for Fanatics listings and sales, and `COMPS
 
 `ebay.py` checks eBay Buy It Now for the same cards, through eBay's official Browse API. eBay must approve you for live use first. Then add your production keys as the secrets `EBAY_CLIENT_ID` and `EBAY_CLIENT_SECRET`, and it starts with the next scan. It only looks at graded cards from US sellers with at least 100 ratings and 98% positive feedback, and counts listed shipping in the price.
 
+## eBay sold prices
+
+`sales_pool.py` uses two free services in order: CompsAPI (`COMPSAPI_KEY`, 100 lookups a month) and Trawl (`TRAWL_KEY`, 250 credits a month). When one runs out or is down, the bots switch to the other by themselves. Both allowances reset on the 1st at midnight UTC, and the bots go back to the first one then.
+
 ## Settings
 
 Edit `config.json`. `min_margin` of 0.08 means 8% profit after fees. `bot.py` lists every setting.

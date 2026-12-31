@@ -123,6 +123,10 @@ class ApiError(Exception):
     pass
 
 
+class QuotaError(ApiError):
+    """A monthly allowance is spent, so trying again now is pointless."""
+
+
 def load_config(path):
     cfg = {**CONFIG, "strategies": {k: dict(v) for k, v in STRATEGIES.items()}}
     if not os.path.exists(path):
@@ -176,7 +180,7 @@ class Api:
             raise ApiError("eBay lookup: unexpected response")
         return out["items"]
 
-    def send(self, url, path, body=None, headers=None):
+    def send(self, url, path, body=None, headers=None, quota=False):
         req = urllib.request.Request(url, data=body, headers={
             "User-Agent": "cc-paper-bot/1.0", "Accept": "application/json",
             "Content-Type": "application/json", **(headers or {})})
@@ -192,6 +196,9 @@ class Api:
                 body = e.read().decode("utf-8", "replace")
                 if e.code == 404:
                     return None
+                if quota and (e.code == 402 or e.code == 429
+                              and not e.headers.get("Retry-After")):
+                    raise QuotaError(f"HTTP {e.code} from {path}: {body[:200]}")
                 if e.code != 429 and e.code < 500:
                     raise ApiError(f"HTTP {e.code} from {path}: {body[:200]}")
                 if e.code == 429:
@@ -366,6 +373,8 @@ def card_key(row):
 
 
 class Bot:
+    pool = None  # several eBay price services, set in main()
+
     def __init__(self, db, api, cfg, clock=time.time, log=print):
         self.db, self.api, self.cfg, self.now, self.log = db, api, cfg, clock, log
         db.executescript(SCHEMA)
@@ -417,7 +426,7 @@ class Bot:
         self.log(f"{time.strftime('%Y-%m-%d %H:%M')}  {len(live)} graded listings, "
                  f"{sales} real sales loaded")
         if not self.ebay_key:
-            self.log("  no COMPSAPI_KEY secret, so eBay cannot be checked: not buying")
+            self.log("  no COMPSAPI_KEY or TRAWL_KEY secret, so eBay cannot be checked: not buying")
         for name, c in self.cfg["strategies"].items():
             sold = bought = 0
             try:
@@ -558,13 +567,24 @@ class Bot:
             return {"n": hit[0][0], "median": hit[0][1], "targets": json.loads(hit[0][2])}
         month = datetime.datetime.fromtimestamp(self.now(), datetime.timezone.utc).replace(
             day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
-        if self.q("SELECT COUNT(*) FROM ebay_calls WHERE ts>=?",
-                  month)[0][0] >= self.cfg["ebay_per_month"]:
+        if not self.pool and self.q("SELECT COUNT(*) FROM ebay_calls WHERE ts>=?",
+                                    month)[0][0] >= self.cfg["ebay_per_month"]:
             self.log("  eBay lookups for this month are used up")
             return None
         self.db.execute("INSERT INTO ebay_calls VALUES(?)", (self.now(),))
         self.db.commit()
-        items = self.api.ebay_sales(*query, int(self.cfg["ebay_days"]), self.ebay_key)
+        if self.pool:
+            try:
+                items = self.pool.search(*query, int(self.cfg["ebay_days"]))
+            except ApiError as e:
+                self.log(f"  {e}")
+                return None
+            finally:
+                self.db.execute("INSERT OR REPLACE INTO meta VALUES('sales_pool',?)",
+                                (json.dumps(self.pool.state),))
+                self.db.commit()
+        else:
+            items = self.api.ebay_sales(*query, int(self.cfg["ebay_days"]), self.ebay_key)
         others = {r[0] for r in self.q(
             "SELECT DISTINCT v.variant FROM variants v JOIN cards c ON c.mint=v.mint "
             "WHERE c.key=?", key)} - {mine}
@@ -849,6 +869,17 @@ def main():
         print("Connection works." if rows else "Connected, but no listings came back.")
         return
     bot = Bot(sqlite3.connect(args.db), api, cfg)
+    keys = {"compsapi": bot.ebay_key, "trawl": os.environ.get("TRAWL_KEY", "").strip()}
+    if any(keys.values()):
+        from sales_pool import SalesPool
+        saved = bot.q("SELECT v FROM meta WHERE k='sales_pool'")
+        bot.pool = SalesPool(json.loads(saved[0][0]) if saved else {}, keys,
+                             {"compsapi": cfg["ebay_per_month"], "trawl": 25},
+                             lambda url, path, head: Api(url, 6.5).send(
+                                 url, path, headers=head, quota=True), time.time)
+        bot.ebay_key = "set"
+        if args.command in ("once", "run"):
+            bot.pool.sync()
     if args.command == "report":
         return bot.report()
     if args.command == "alerts":

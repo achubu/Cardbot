@@ -22,6 +22,7 @@ import zoneinfo
 from bot import Api, ApiError
 import ebay
 import watch
+from sales_pool import SalesPool
 
 # What to look for. Every word in "need" must be in the title.
 WATCHES = [
@@ -51,6 +52,7 @@ SETTINGS = {
     "sale_checks_per_scan": 30,  # most Fanatics past-sale lookups in one scan
     "lookups_per_scan": 6,    # most eBay lookups in one scan
     "lookups_per_month": 88,  # of the 100 on the free plan; bot.py has the rest
+    "trawl_per_month": 225,   # of Trawl's 250 free credits; bot.py has the rest
     "credits_per_month": 1800,  # of Crawlora's 2,000 on the free plan
 }
 STATE = "charizard.json"
@@ -193,7 +195,7 @@ class Watcher:
     list_api, sales_api, words = LIST_API, SALES_API, staticmethod(tokens)
     money = staticmethod(money)
     pool, identity = staticmethod(pool), staticmethod(identity)
-    watchlist = None  # set in main()
+    watchlist = services = None  # set in main()
     ebay = None  # set in main() once the eBay keys exist
 
     def __init__(self, state, fetch, s=SETTINGS, clock=time.time, log=print):
@@ -204,6 +206,8 @@ class Watcher:
 
     # -------------------------------------------------------- limits and timing
     def left(self, kind):
+        if kind == "calls" and self.services:
+            return self.services.left()
         month = datetime.datetime.fromtimestamp(self.now(), datetime.timezone.utc).replace(
             day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
         self.state[kind] = [t for t in self.state[kind] if t >= month]
@@ -216,12 +220,15 @@ class Watcher:
         end = (now.replace(day=1) + datetime.timedelta(days=32)).replace(day=1)
         scans = max(1, (end - now).days * len(self.s["scan_hours"]))
         # The watch list needs 8 credits and 1 eBay lookup of its own each scan.
-        kept = (8 if kind == "credits" else 1) * scans if self.watchlist else 0
+        kept = (8 if kind == "credits" else self.watchlist.ebay_turns()) * scans \
+            if self.watchlist else 0
         spare = self.left(kind) - kept - ((4 if self.ebay else 2) * len(WATCHES) * scans if kind == "credits" else 0)
         most = self.s["lookups_per_scan" if kind == "calls" else "sale_checks_per_scan"]
         return min(most, max(1, 2 * -(-spare // scans)))
 
     def call(self, kind, url, **query):
+        if kind == "calls" and self.services:
+            return self.services.search(query["q"], query["grader"], query["grade"], query["days"])
         if self.left(kind) <= 0:
             raise ApiError("this month's free lookups are used up")
         self.state[kind].append(self.now())
@@ -509,8 +516,9 @@ def main():
         sys.exit(__doc__)
     keys = {"calls": os.environ.get("COMPSAPI_KEY", "").strip(),
             "credits": os.environ.get("CRAWLORA_KEY", "").strip()}
-    if not all(keys.values()):
-        return print("Waiting for the CRAWLORA_KEY and COMPSAPI_KEY secrets")
+    services = {"compsapi": keys["calls"], "trawl": os.environ.get("TRAWL_KEY", "").strip()}
+    if not keys["credits"] or not any(services.values()):
+        return print("Waiting for the CRAWLORA_KEY and COMPSAPI_KEY or TRAWL_KEY secrets")
     state = {}
     if os.path.exists(STATE):
         with open(STATE) as f:
@@ -531,6 +539,11 @@ def main():
             {"Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}"})
 
     w = Watcher(state, fetch)
+    w.services = SalesPool(
+        state.setdefault("sales_pool", {}), services,
+        {"compsapi": SETTINGS["lookups_per_month"], "trawl": SETTINGS["trawl_per_month"]},
+        lambda url, path, head: apis["calls"].send(url, path, headers=head, quota=True),
+        time.time)
     app = [os.environ.get(k, "").strip() for k in ("EBAY_CLIENT_ID", "EBAY_CLIENT_SECRET")]
     search = None
     if all(app):
@@ -548,6 +561,8 @@ def main():
                 else same_game_card(watch, sale, listing)), search)
     w.watchlist = watch.WatchList(w, search)
     try:
+        if sys.argv[1] == "preview" or w.due():
+            w.services.sync()
         if sys.argv[1] == "preview":
             for x, value, note in w.scan():
                 print(f"  WOULD ALERT ${x['price']:,.0f} vs ${value:,.0f} {x['title']} ({note})")

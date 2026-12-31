@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 50
     env:
       COMPSAPI_KEY: ${{ secrets.COMPSAPI_KEY || secrets.COMPS_APIKEY }}
+      TRAWL_KEY: ${{ secrets.TRAWL_KEY || secrets.TRAWL_API_KEY || secrets.TRAWLKEY }}
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url || steps.retry.outputs.page_url }}
