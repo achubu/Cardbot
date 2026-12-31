@@ -3,3 +3,4 @@ site/data.json
 __pycache__/
 site/*.csv
 charizard.json
+site/shop.json

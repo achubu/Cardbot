@@ -77,6 +77,13 @@ jobs:
             commit=$(git commit-tree "$tree" ${parent:+-p "$parent"} -m "Update tax records")
             git push origin "$commit:refs/heads/tax-records"
           fi
+      - name: Read the eBay shop
+        continue-on-error: true   # the inventory page works without it
+        timeout-minutes: 15
+        env:
+          EBAY_CLIENT_ID: ${{ secrets.EBAY_CLIENT_ID }}
+          EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}
+        run: python3 shop.py site/shop.json
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site

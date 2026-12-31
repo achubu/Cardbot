@@ -120,6 +120,7 @@ $('f').onsubmit=async e=>{e.preventDefault();
   const c=read(),p=chosen&&byKey.get(chosen);
   if(c.listed&&$('url').value.trim()&&!c.url){$('dn').replaceChildren(el('p','That is not an eBay listing link. It should look like ebay.com/itm/ and a number. You can leave it blank.','warn'));$('dlg').scrollTop=0;return}
   if(!c.url)delete c.url;
+  if(!c.listed){const m=listing(c.cert,c.grader),was=cur&&(link(cur).match(/\d+$/)||[])[0]||cur&&cur.skip||m&&m.sure&&m.x.id;if(was)c.skip=was}
   const dup=c.cert&&cards.find(x=>!x.pending&&x.cert===c.cert&&x.grader===c.grader&&x.id!==(cur&&cur.id));
   if(dup&&$('save').dataset.ok!==c.cert){$('dn').replaceChildren(el('p','You already saved cert '+c.cert+'. Tap save again to keep both.','warn'));$('save').dataset.ok=c.cert;$('dlg').scrollTop=0;return}
   const wait=!(cur&&cur.id)&&c.cert&&cards.find(x=>x.pending&&x.cert===c.cert&&x.grader===c.grader);if(wait)cur={...wait};
@@ -132,18 +133,39 @@ $('f').onsubmit=async e=>{e.preventDefault();
 $('cancel').onclick=next;
 $('del').onclick=async()=>{const c=cur,{id,...d}=c;try{await db.doc('cards/'+id).delete();next();say('Removed '+c.name+'.',['Undo',()=>db.doc('cards/'+id).set(d).then(()=>say('Restored '+c.name+'.'),()=>say('Could not restore it.'))])}catch(x){say('That card was not removed. Try again.')}};
 
+/* ---- the owner's public eBay shop, with cert numbers read from each listing's photos ---- */
+let shop=[];
+const bare=s=>String(s||'').replace(/\D/g,'').replace(/^0+/,'');
+/* An exact number is a match. A printed number that is one digit off is only a suggestion. */
+function listing(cert,grader){const n=bare(cert);if(n.length<6)return null;
+  const same=shop.filter(x=>[...x.sure,...x.read].some(v=>bare(v)===n)),hit=same.find(x=>x.g===grader)||same[0];if(hit)return{x:hit,sure:true};
+  const near=v=>{v=bare(v);if(v.length===n.length)return[...v].filter((d,i)=>d!==n[i]).length===1;const[a,b]=v.length<n.length?[v,n]:[n,v];return b.length-a.length===1&&b.includes(a)};
+  const m=shop.filter(x=>x.g===grader&&!x.sure.length&&x.read.some(near));return m.length===1?{x:m[0],sure:false}:null}
+const owned=x=>cards.find(c=>c.id==='ebay-'+x.id||(c.url||'').endsWith('/itm/'+x.id));
+const itm=x=>'https://www.ebay.com/itm/'+x.id;
+/* Cards listed on eBay after they were added get flagged the next time the page opens. */
+let synced=false;
+function sync(){if(synced||!loaded||!shop.length||!db)return;synced=true;const ch=[];
+  for(const c of cards){if(!c.cert||onEbay(c))continue;const m=listing(c.cert,c.grader);if(m&&m.sure&&m.x.g===c.grader&&m.x.id!==c.skip&&!owned(m.x))ch.push([c.id,{listed:true,url:itm(m.x),...(c.ask==null&&m.x.p?{ask:m.x.p}:{})}])}
+  if(ch.length)db.patch('Mark cards found on eBay',ch).then(()=>say(ch.length===1?'1 card was found in your eBay shop and marked.':ch.length+' cards were found in your eBay shop and marked.'),()=>{synced=false})}
+
 /* ---- add by cert number: typed in or scanned ---- */
-const row=(g,n,on)=>{const d=el('div',null,'cr'),s=el('select'),i=el('input'),x=el('button','\u00d7');for(const v of['PSA','CGC','BGS','SGC'])s.append(el('option',v));s.value=g||'PSA';s.setAttribute('aria-label','Graded by');i.value=n||'';i.inputMode='numeric';i.setAttribute('aria-label','Cert number');i.placeholder='Cert number';x.type='button';x.setAttribute('aria-label','Remove this number');x.onclick=()=>{d.remove();if(!$('crs').children.length)$('ce').close()};const l=el('label',null,'check'),k=el('input');k.type='checkbox';k.checked=!!on;l.append(k,'Listed on eBay');d.append(s,i,x,l);return d};
+const row=(g,n,on)=>{const d=el('div',null,'cr'),s=el('select'),i=el('input'),x=el('button','\u00d7');for(const v of['PSA','CGC','BGS','SGC'])s.append(el('option',v));s.value=g||'PSA';s.setAttribute('aria-label','Graded by');i.value=n||'';i.inputMode='numeric';i.setAttribute('aria-label','Cert number');i.placeholder='Cert number';x.type='button';x.setAttribute('aria-label','Remove this number');x.onclick=()=>{d.remove();if(!$('crs').children.length)$('ce').close()};const l=el('label',null,'check'),k=el('input');k.type='checkbox';k.checked=!!on;l.append(k,'Listed on eBay');const o=el('small');o.className='shopnote';d.append(s,i,x,l,o);
+  const look=()=>{const m=listing(i.value,s.value),e=m&&owned(m.x),done=cards.find(c=>c.grader===s.value&&c.cert&&bare(c.cert)===bare(i.value));d.hit=m&&m.sure?m.x:null;
+    if(m&&m.sure){if(m.x.g&&m.x.g!==s.value)s.value=m.x.g;k.checked=true;o.textContent='Found in your eBay shop: '+m.x.t+(m.x.p?', '+usd(m.x.p):'')+'.'+(e?bare(e.cert)===bare(i.value)?' Already in your inventory.':' It is in your inventory, so this adds the cert number to that card.':'')}
+    else{if(d.auto)k.checked=!!on;o.textContent=done?'Already in your inventory.':m?'Might be your listing: '+m.x.t+'. Its photo was hard to read, so tick the box if it is the same card.':shop.length&&bare(i.value).length>6?'Not found in your eBay shop.':''}
+    d.auto=!!d.hit};i.oninput=look;s.onchange=look;look();return d};
 function check(list,note){$('ch').textContent=note||'Type the number printed on the label. PSA and CGC cards fill in on their own within a few minutes.';$('crs').replaceChildren(...(list.length?list:[{}]).map(c=>row(c.grader,c.cert)));if(!$('ce').open)$('ce').showModal();if(!list.length)$('crs').querySelector('input').focus()}
 $('byCert').onclick=()=>check([]);$('cmore').onclick=()=>$('crs').append(row($('crs').lastElementChild?.querySelector('select').value));$('cx').onclick=()=>$('ce').close();
 $('cf').onsubmit=async e=>{e.preventDefault();
-  const n=[...$('crs').children].map(d=>({grader:d.querySelector('select').value,cert:d.querySelector('input').value.replace(/\D/g,''),listed:d.querySelector('[type=checkbox]').checked})).filter(c=>c.cert);
+  const n=[...$('crs').children].map(d=>({grader:d.querySelector('select').value,cert:d.querySelector('input').value.replace(/\D/g,''),listed:d.querySelector('[type=checkbox]').checked,hit:d.hit})).filter(c=>c.cert);
   if(!n.length||n.some(c=>c.cert.length<6||c.cert.length>14)){$('ch').textContent='Check the number. It should have 6 to 14 digits.';return}
-  const have=c=>cards.some(x=>x.grader===c.grader&&x.cert===c.cert),seen=new Set(),fresh=n.filter(c=>{const k=c.grader+c.cert;if(have(c)||seen.has(k))return false;seen.add(k);return true}),auto=fresh.filter(c=>c.grader==='PSA'||c.grader==='CGC'),hand=fresh.filter(c=>!auto.includes(c)),dup=n.length-fresh.length;
+  const link2=n.filter(c=>{const e=c.hit&&owned(c.hit);if(!e||bare(e.cert)===bare(c.cert))return false;c.own=e;return true}),have=c=>cards.some(x=>x.grader===c.grader&&bare(x.cert)===bare(c.cert)),seen=new Set(),fresh=n.filter(c=>{const k=c.grader+c.cert;if(c.own||have(c)||seen.has(k))return false;seen.add(k);return true}),auto=fresh.filter(c=>c.grader==='PSA'||c.grader==='CGC'),hand=fresh.filter(c=>!auto.includes(c)),dup=n.length-fresh.length-link2.length;
   $('cs').disabled=true;
-  try{if(auto.length)await db.add(auto.map(c=>['cert-'+c.grader.toLowerCase()+'-'+c.cert,{name:c.grader+' cert '+c.cert,set:'',number:'',year:'',grader:c.grader,grade:'',variety:'',lang:'English',cert:c.cert,pristine:false,paid:null,manual:null,ask:null,match:null,last:null,listed:c.listed,pending:true,added:new Date().toISOString()}]));
-    $('ce').close();say([auto.length?auto.length+(auto.length===1?' card added. Its details will':' cards added. Their details will')+' appear in a few minutes.':'',dup?dup+' already in your inventory.':''].filter(Boolean).join(' '),['Scan another',()=>{say('');Scan.open(found)}]);
-    if(hand.length){queue.push(...hand.map(c=>({name:'',set:'',number:'',year:'',grade:'',variety:'',lang:'English',paid:null,manual:null,ask:null,...c})));open(queue.shift(),'Type in the details for this card. '+hand[0].grader+' has no free lookup.')}
+  try{if(link2.length)await db.patch('Add cert numbers',link2.map(c=>[c.own.id,{cert:c.cert,listed:c.listed}]));
+    if(auto.length)await db.add(auto.map(c=>['cert-'+c.grader.toLowerCase()+'-'+c.cert,{name:c.grader+' cert '+c.cert,set:'',number:'',year:'',grader:c.grader,grade:'',variety:'',lang:'English',cert:c.cert,pristine:false,paid:null,manual:null,ask:c.hit&&c.listed&&c.hit.p||null,match:null,last:null,listed:c.listed,...(c.hit&&c.listed?{url:itm(c.hit)}:c.hit?{skip:c.hit.id}:{}),pending:true,added:new Date().toISOString()}]));
+    $('ce').close();say([link2.length?'Matched '+link2.map(c=>c.own.name).join(', ')+' to your eBay listing and added the cert number.':'',auto.length?auto.length+(auto.length===1?' card added. Its details will':' cards added. Their details will')+' appear in a few minutes.':'',dup?dup+' already in your inventory.':''].filter(Boolean).join(' '),['Scan another',()=>{say('');Scan.open(found)}]);
+    if(hand.length){queue.push(...hand.map(c=>({name:'',set:'',number:'',year:'',grade:'',variety:'',lang:'English',paid:null,manual:null,ask:c.hit&&c.listed&&c.hit.p||null,...(c.hit&&c.listed?{url:itm(c.hit)}:{}),grader:c.grader,cert:c.cert,listed:c.listed})));open(queue.shift(),'Type in the details for this card. '+hand[0].grader+' has no free lookup.')}
   }catch(x){$('ch').textContent='That did not save. '+(x.say||'Check your connection and try again.')}
   $('cs').disabled=false};
 const found=(list,note)=>check(list,note||'Check this against the label, then add it.');
@@ -201,7 +223,8 @@ $('csv').onclick=async()=>{const h=['Name','Number','Set','Year','Version','Lang
 $('lockBtn').onclick=()=>Lock.lock();
 Lock.ready.then(store=>{
   db=store;downloads={save:async f=>{const u=URL.createObjectURL(new Blob([f.data],{type:'text/csv'})),a=el('a');a.href=u;a.download=f.filename;a.click();setTimeout(()=>URL.revokeObjectURL(u),5000)}};
-  store.watch(m=>{loaded=true;cards=Object.entries(m).map(([id,d])=>({...d,id}));for(const c of cards)if(c.pop&&!(extra.get(c.id)||{}).pop)extra.set(c.id,{...extra.get(c.id),pop:c.pop});draw();plot()},e=>{if(!loaded)$('sum').textContent='Your cards could not be loaded. '+(e.say||'Reload to try again.');else say(e.say||'')});
+  store.watch(m=>{loaded=true;cards=Object.entries(m).map(([id,d])=>({...d,id}));for(const c of cards)if(c.pop&&!(extra.get(c.id)||{}).pop)extra.set(c.id,{...extra.get(c.id),pop:c.pop});draw();plot();sync()},e=>{if(!loaded)$('sum').textContent='Your cards could not be loaded. '+(e.say||'Reload to try again.');else say(e.say||'')});
+  fetch('../shop.json',{cache:'no-cache'}).then(r=>r.ok?r.json():[]).then(a=>{shop=a;sync()}).catch(()=>{});
   store.prices().then(a=>{a=a.filter(p=>{if(p.x)extra.set(p.x,{...extra.get(p.x),...p});return !p.x});prices=a.filter(p=>!p.c);a.forEach(p=>{if(p.c){byCard.set(p.c,p);return}prep(p);const k=key(p),o=byKey.get(k);if(!o||p.n>o.n)byKey.set(k,p)});
     const d=a.reduce((m,p)=>p.d>m?p.d:m,'');$('src').textContent='Prices come from '+a.reduce((n,p)=>n+p.n,0).toLocaleString()+' real sales on Collector Crypt, Fanatics Collect and eBay, up to '+d+'. Typical value is the middle sale price, and one or two sales is only a rough guide.';draw()}).catch(()=>{$('src').textContent='The price list did not load. Reload the page to try again.'});
 });
