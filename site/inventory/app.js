@@ -145,8 +145,12 @@ const owned=x=>cards.find(c=>c.id==='ebay-'+x.id||(c.url||'').endsWith('/itm/'+x
 const itm=x=>'https://www.ebay.com/itm/'+x.id;
 /* Cards listed on eBay after they were added get flagged the next time the page opens. */
 let synced=false;
-function sync(){if(synced||!loaded||!shop.length||!db)return;synced=true;const ch=[];
-  for(const c of cards){if(!c.cert||onEbay(c))continue;const m=listing(c.cert,c.grader);if(m&&m.sure&&m.x.g===c.grader&&m.x.id!==c.skip&&!owned(m.x))ch.push([c.id,{listed:true,url:itm(m.x),...(c.ask==null&&m.x.p?{ask:m.x.p}:{})}])}
+function sync(){if(synced||!loaded||!shop.length||!db)return;synced=true;const ch=[],twins=[];
+  for(const c of cards){if(!c.cert)continue;const m=listing(c.cert,c.grader),e=m&&m.sure&&m.x.g===c.grader&&owned(m.x);
+    /* The same slab was scanned before its listing was known: keep one card. */
+    if(e&&e.id!==c.id&&c.id.startsWith('cert-')&&(!e.cert||bare(e.cert)===bare(c.cert))){twins.push([c.id,e.id]);continue}
+    if(onEbay(c))continue;if(m&&m.sure&&m.x.g===c.grader&&m.x.id!==c.skip&&!owned(m.x))ch.push([c.id,{listed:true,url:itm(m.x),...(c.ask==null&&m.x.p?{ask:m.x.p}:{})}])}
+  if(twins.length)db.combine(twins).then(()=>say(twins.length===1?'1 scanned card was combined with its eBay listing.':twins.length+' scanned cards were combined with their eBay listings.'),()=>{synced=false});
   if(ch.length)db.patch('Mark cards found on eBay',ch).then(()=>say(ch.length===1?'1 card was found in your eBay shop and marked.':ch.length+' cards were found in your eBay shop and marked.'),()=>{synced=false})}
 
 /* ---- add by cert number: typed in or scanned ---- */

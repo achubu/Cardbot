@@ -121,7 +121,7 @@ def build(get, before, look=certs, ready=lambda: None, log=print):
 def install():
     os.environ["OMP_THREAD_LIMIT"] = "1"
     subprocess.run("sudo apt-get update -qq; sudo apt-get install -yqq tesseract-ocr > /dev/null && "
-                   "pip install -q --break-system-packages zxing-cpp pillow numpy pytesseract",
+                   f"{sys.executable} -m pip install -q --break-system-packages zxing-cpp pillow numpy pytesseract",
                    shell=True, check=True)
 
 
@@ -140,8 +140,8 @@ def main(path):
         head = {"Authorization": "Bearer " + ebay.login(site.send, *app),
                 "X-EBAY-C-MARKETPLACE-ID": "EBAY_US"}
         rows = build(lambda url: site.send(url, "eBay shop", headers=head), before, ready=install)
-    except (ApiError, subprocess.CalledProcessError) as e:
-        print(f"eBay shop: kept the last list, {e}")
+    except Exception as e:   # the inventory page must still go out
+        print(f"eBay shop: kept the last list, {type(e).__name__}: {e}")
     if rows:
         with open(path, "w") as f:
             json.dump(rows, f, ensure_ascii=False, separators=(",", ":"))

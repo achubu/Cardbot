@@ -37,6 +37,8 @@ const store={
   watch(f,g){tell=f;oops=g;refresh()},
   add:list=>save('Add cards [lookup]',m=>{for(const[id,d]of list)m[id]??=d}),
   patch:(message,list)=>save(message,m=>{for(const[id,d]of list)if(m[id])Object.assign(m[id],d)}),
+  /* Move a scanned card's own facts onto the listed card, then drop the double. */
+  combine:list=>save('Combine scanned cards with their listings',m=>{for(const[from,to]of list){const a=m[from],b=m[to];if(!a||!b)continue;b.cert=a.cert;b.listed=true;for(const k of['paid','manual','log','pop','psa'])if(b[k]==null&&a[k]!=null)b[k]=a[k];delete m[from]}}),
   doc:p=>{const id=p.split('/')[1];return{set:d=>save('Save a card',m=>{m[id]=d}),update:d=>save('Update a card',m=>{if(!m[id])throw fail('That card was removed.');Object.assign(m[id],d)}),delete:()=>save('Remove a card',m=>{delete m[id]})}},
   prices:async()=>(await api('/contents/prices.json?ref=prices',{headers:{Accept:'application/vnd.github.raw+json'}})).json()};
 
