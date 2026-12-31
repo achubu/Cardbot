@@ -54,12 +54,24 @@ const nice=t=>t.replace(/\b[a-z]/g,m=>m.toUpperCase()).replace(/\b(Gx|Ex|Vmax|Vs
 const recent=a=>mid([...a].sort((x,y)=>x.d-y.d).slice(-5).map(p=>p.v));
 const nearby=c=>{const m=new Map();for(const[d,v,,g]of(extra.get(c.id)||{}).near||[]){const o=m.get(g)||{g,p:[],d:0};o.p.push([d,v]);o.d=Math.max(o.d,d);m.set(g,o)}const n=o=>parseFloat(o.g.split(' ')[1])+(/Pristine/.test(o.g)?.1:0);return[...m.values()].map(o=>({...o,v:recent(o.p.map(([d,v])=>({d,v}))),n:o.p.length})).sort((a,b)=>n(a)-n(b)||a.g.localeCompare(b.g))};
 const nearPts=(c,g)=>((extra.get(c.id)||{}).near||[]).filter(h=>!g||h[3]===g).map(h=>({d:h[0],v:h[1],s:h[2],g:h[3]})).sort((a,b)=>a.d-b.d);
-/* A small chart of one other grade: each sale is a dot, over the past year. */
-function tile(c,o){const b=el('button',null,'gt'),P=nearPts(c,o.g),now=Date.now()/864e5,V=P.map(p=>p.v),lo=Math.min(...V),hi=Math.max(...V),X=d=>3+92*Math.max(0,1-(now-d)/366),Y=v=>hi>lo?27-24*(v-lo)/(hi-lo):15,N='http://www.w3.org/2000/svg',s=document.createElementNS(N,'svg'),add=(n,a)=>{const e=document.createElementNS(N,n);for(const k in a)e.setAttribute(k,a[k]);s.append(e)};
-  s.setAttribute('viewBox','0 0 98 30');s.setAttribute('aria-hidden','true');add('line',{x1:0,x2:98,y1:30,y2:30,stroke:'var(--line)'});
-  if(P.length>2)add('path',{d:P.map((p,i)=>(i?'L':'M')+X(p.d).toFixed(1)+' '+Y(mid(P.slice(Math.max(0,i-4),i+1).map(q=>q.v))).toFixed(1)).join(''),fill:'none',stroke:'var(--ink)','stroke-width':1.8,'stroke-linejoin':'round'});
-  for(const p of P)add('circle',{cx:X(p.d).toFixed(1),cy:Y(p.v).toFixed(1),r:P.length>20?1.6:2.4,fill:COL[p.s]||'#777'});
-  b.append(o.g,el('b',usd(o.v)),el('span',o.n===1?'1 sale':o.n+' sales'),s);b.setAttribute('aria-label',o.g+', recently '+usd(o.v)+', '+(o.n===1?'1 sale':o.n+' sales')+'. Open chart');b.onclick=()=>chart(c,o.g);return b}
+/* The trend: sales are grouped into equal stretches of time, and the line joins each
+   group's middle price, so one odd sale does not bend it. */
+function trend(P,from,to,parts=12){const w=(to-from)/parts,m=new Map();for(const p of P){const k=Math.min(parts-1,Math.max(0,Math.floor((p.d-from)/w)));if(!m.has(k))m.set(k,[]);m.get(k).push(p)}
+  return[...m.values()].map(a=>({d:a.reduce((n,p)=>n+p.d,0)/a.length,v:mid(a.map(p=>p.v))})).sort((a,b)=>a.d-b.d)}
+/* A smooth line that never overshoots the points it joins. */
+function curve(p){const n=p.length;if(n<2)return'';const s=[],t=[];for(let i=0;i<n-1;i++)s.push((p[i+1].y-p[i].y)/((p[i+1].x-p[i].x)||1));
+  for(let i=0;i<n;i++)t.push(i===0?s[0]:i===n-1?s[n-2]:s[i-1]*s[i]<=0?0:2*s[i-1]*s[i]/(s[i-1]+s[i]));
+  let d='M'+p[0].x.toFixed(1)+' '+p[0].y.toFixed(1);for(let i=0;i<n-1;i++){const w=(p[i+1].x-p[i].x)/3;d+='C'+[p[i].x+w,p[i].y+t[i]*w,p[i+1].x-w,p[i+1].y-t[i+1]*w,p[i+1].x,p[i+1].y].map(v=>v.toFixed(1)).join(' ')}return d}
+/* How prices moved: the middle of the newest 5 sales against the 5 oldest. */
+const moved=P=>P.length<6?null:recent(P)/mid(P.slice(0,Math.min(5,P.length-5)).map(p=>p.v))-1;
+const move=t=>t==null?'':Math.abs(t)<.05?'steady':(t>0?'\u25b2 up ':'\u25bc down ')+Math.abs(t*100).toFixed(0)+'%';
+const NS='http://www.w3.org/2000/svg',draws=s=>(n,o,tx)=>{const e=document.createElementNS(NS,n);for(const k in o)e.setAttribute(k,o[k]);if(tx!=null)e.textContent=tx;s.append(e);return e};
+/* A small chart of one other grade over the past year: just the trend, ending at today's price. */
+function tile(c,o){const b=el('button',null,'gt'),P=nearPts(c,o.g),now=Math.floor(Date.now()/864e5),s=document.createElementNS(NS,'svg'),add=draws(s),T=P.length>3?trend(P,now-366,now,9):P,V=T.map(p=>p.v),hi=Math.max(...V),lo=Math.min(...V),X=d=>4+126*Math.max(0,1-(now-d)/366),Y=v=>hi>lo?36-28*(v-lo)/(hi-lo):22,q=T.map(p=>({x:X(p.d),y:Y(p.v)}));
+  s.setAttribute('viewBox','0 0 134 42');s.setAttribute('aria-hidden','true');
+  if(P.length>3&&q.length>1){const d=curve(q);add('path',{d:d+'L'+q[q.length-1].x+' 42L'+q[0].x+' 42Z',fill:'var(--c1)',opacity:.14});add('path',{d,fill:'none',stroke:'var(--c1)','stroke-width':2.5,'stroke-linecap':'round'});add('circle',{cx:q[q.length-1].x,cy:q[q.length-1].y,r:4,fill:'var(--c1)'})}
+  else{add('line',{x1:0,x2:134,y1:41,y2:41,stroke:'var(--line)'});for(const p of q)add('circle',{cx:p.x,cy:p.y,r:4,fill:'var(--c1)'})}
+  const t=move(moved(P));b.append(o.g,el('b',usd(o.v)),el('span',[o.n===1?'1 sale':o.n+' sales',t].filter(Boolean).join(', ')),s);b.setAttribute('aria-label',o.g+', recently '+usd(o.v)+', '+(o.n===1?'1 sale':o.n+' sales')+(t?', '+t.slice(t[0]>'z'?2:0)+' over the year':'')+'. Open chart');b.onclick=()=>chart(c,o.g);return b}
 const gradeName=c=>c.grade==='10'?(c.pristine?'Pristine 10':'Gem Mint 10'):c.grade==='9.5'?'Mint+ 9.5':c.grade;
 const span=a=>{const x=Math.min(...a),y=Math.max(...a);return x===y?x.toLocaleString():x.toLocaleString()+' to '+y.toLocaleString()};
 function pop(c){const p=(extra.get(c.id)||{}).pop;if(!p)return null;
@@ -190,7 +202,6 @@ $('scanBtn').onclick=()=>Scan.open(found);
 /* ---- price chart ---- */
 let shown=null,range=366,focus=null;
 const DAY=864e5,iso=d=>new Date(d*DAY).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'});
-const COL={eBay:'#e0318c',Fanatics:'#1f6bff','Collector Crypt':'#12936a',You:'#c77700'};
 const mid=a=>{const s=[...a].sort((x,y)=>x-y),n=s.length;return n%2?s[(n-1)/2]:(s[n/2-1]+s[n/2])/2};
 function points(c){const x=worth({...c,manual:null}),p=x&&x.p,own=(c.log||[]).map((l,i)=>({d:l.d,v:l.v,s:'You',i}));
   return[...(p&&p.h||[]).map(h=>({d:h[0],v:h[1],s:h[2]||p.s})),...own].sort((a,b)=>a.d-b.d)}
@@ -198,27 +209,42 @@ function chart(c,g){shown=c.id;focus=g||null;$('ld').value=new Date(Date.now()-n
 function plot(){
   const c=cards.find(x=>x.id===shown);if(!c||!$('cd').open)return;
   const other=nearby(c);if(focus&&!other.some(o=>o.g===focus))focus=null;
-  const mine=c.grader==='Raw'?'Not graded':c.grader+' '+c.grade,all=focus?nearPts(c,focus):points(c),x=focus?{v:recent(all)}:worth(c),lines=focus?{}:c,now=Math.floor(Date.now()/DAY),P=all.filter(p=>p.d>=now-range),NB=focus?[]:nearPts(c).filter(p=>p.d>=now-range),svg=$('plot'),NS='http://www.w3.org/2000/svg';
+  const mine=c.grader==='Raw'?'Not graded':c.grader+' '+c.grade,all=focus?nearPts(c,focus):points(c),x=focus?{v:recent(all)}:worth(c),lines=focus?{}:c,now=Math.floor(Date.now()/DAY),P=all.filter(p=>p.d>=now-range),NB=focus?[]:nearPts(c).filter(p=>p.d>=now-range),svg=$('plot');
   $('ct').textContent=c.name+(c.number?' #'+c.number:'');$('cg2').hidden=!other.length;$('cg2').replaceChildren(...[null,...other.map(o=>o.g)].map(g=>{const b=el('button',g||'Yours: '+mine);b.type='button';b.setAttribute('aria-pressed',focus===g);b.onclick=()=>chart(c,g);return b}));{const b=$('cg2').querySelector('[aria-pressed=true]'),w=$('cg2');if(b)w.scrollLeft=b.offsetLeft-w.offsetLeft-(w.clientWidth-b.offsetWidth)/2}for(const i of['cn2','cp','lf'])$(i).hidden=!!focus;
   $('cu').textContent=[focus?focus+' sales, shown for comparison':mine,c.set,c.variety].filter(Boolean).join(', ');
   $('cv').textContent=x?usd(x.v):'No price yet';
-  const last=P[P.length-1],half=now-range/2,a=P.filter(p=>p.d<half).map(p=>p.v),b=P.filter(p=>p.d>=half).map(p=>p.v),t=a.length>1&&b.length>1?mid(b)/mid(a)-1:null;
-  $('cw').textContent=!P.length?'No sales recorded at this grade in this period.'+(NB.length?' Open circles are nearby grades.':''):[P.length===1?'1 price':P.length+' prices','latest '+usd(last.v)+' on '+iso(last.d),t!=null?(t>=0?'up ':'down ')+Math.abs(t*100).toFixed(0)+'% from the first half of this period to the second':''].filter(Boolean).join(', ');
+  const last=P[P.length-1],t=move(moved(P));
+  $('cw').textContent=!P.length?'No sales at this grade in this period.'+(NB.length?' The chart shows nearby grades instead.':''):[P.length===1?'1 sale':P.length+' sales',t&&(t==='steady'?'prices steady':t.slice(2)+' since the start of this period'),'last one '+usd(last.v)+' on '+iso(last.d)].filter(Boolean).join(', ');
   document.querySelectorAll('.seg button').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.d===range));
-  const W=svg.clientWidth||340,H=svg.clientHeight||260,L=54,R=12,T=14,B=30,vals=[...P.map(p=>p.v),...NB.map(p=>p.v),...(lines.ask!=null?[lines.ask]:[]),...(lines.paid!=null?[lines.paid]:[])];
-  svg.replaceChildren();svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
-  const add=(n,o,tx)=>{const e=document.createElementNS(NS,n);for(const k in o)e.setAttribute(k,o[k]);if(tx!=null)e.textContent=tx;svg.append(e);return e};
-  const far=P.length+NB.length&&lines.ask!=null&&lines.ask>Math.max(...[...P,...NB].map(p=>p.v))*3,V=far?vals.filter(v=>v!==lines.ask):vals;
-  let top=Math.max(1,...V)*1.12;const st=[1,2,2.5,5,10].map(m=>m*10**Math.floor(Math.log10(top/3))).find(s=>top/s<=4.5)||top/3;top=Math.ceil(top/st)*st;
-  const X=d=>L+(W-L-R)*(d-now+range)/range,Y=v=>T+(H-T-B)*(1-v/top),short=v=>'$'+(v>=1000?(v/1000).toFixed(v%1000?1:0)+'k':v%1?v.toFixed(1):v);
-  for(let v=0;v<=top+1e-9;v+=st){add('line',{x1:L,x2:W-R,y1:Y(v),y2:Y(v),stroke:'var(--line)'});add('text',{x:L-8,y:Y(v)+4,'text-anchor':'end'},short(+v.toFixed(2)))}
-  for(const[f,an]of[[0,'start'],[.5,'middle'],[1,'end']]){const d=Math.round(now-range+range*f);add('text',{x:X(d),y:H-8,'text-anchor':an},new Date(d*DAY).toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:'UTC'}))}
-  for(const[v,n]of[[far?null:lines.ask,'Asking'],[lines.paid,'Paid']])if(v!=null){add('line',{x1:L,x2:W-R,y1:Y(v),y2:Y(v),stroke:'var(--ink)','stroke-width':1.5,'stroke-dasharray':n==='Paid'?'2 5':'7 5'});add('text',{x:W-R,y:Y(v)-6,'text-anchor':'end'},n+' '+usd(v))}
-  if(P.length>2)add('path',{d:P.map((p,i)=>(i?'L':'M')+X(p.d).toFixed(1)+' '+Y(mid(P.slice(Math.max(0,i-4),i+1).map(q=>q.v))).toFixed(1)).join(''),fill:'none',stroke:'var(--ink)','stroke-width':2.5,'stroke-linejoin':'round'});
-  for(const p of P){const e=add('circle',{cx:X(p.d),cy:Y(p.v),r:5.5,fill:COL[p.s]||'#777',stroke:'var(--bg)','stroke-width':1.5});const tt=document.createElementNS(NS,'title');tt.textContent=usd(p.v)+', '+iso(p.d)+', '+p.s;e.append(tt)}
-  for(const p of NB){const e=add('circle',{cx:X(p.d),cy:Y(p.v),r:5,fill:'var(--bg)',stroke:COL[p.s]||'#777','stroke-width':2.5});const tt=document.createElementNS(NS,'title');tt.textContent=p.g+', '+usd(p.v)+', '+iso(p.d)+', '+p.s;e.append(tt)}
-  if(!P.length&&!NB.length)add('text',{x:L+(W-L-R)/2,y:H/2,'text-anchor':'middle'},c.grader==='Raw'?'Add prices you see to track this card':'New sales will appear here');
-  $('ck').replaceChildren(...[...new Set(P.map(p=>p.s))].map(s=>{const k=el('span'),i=el('i');i.style.background=COL[s]||'#777';k.append(i,s==='You'?'Added by you':s+' sale');return k}),...(NB.length?[el('span','Open circles: nearby grades')]:[]),...(P.length>2?[el('span','Line: middle of the last 5 prices')]:[]),...(far?[el('span','Asking price '+usd(lines.ask)+' is above this chart')]:[]));
+  /* What to draw: this grade's own sales, or up to three nearby grades when it has too few. */
+  const few=P.length<3&&NB.length,pick=few?other.filter(o=>NB.some(p=>p.g===o.g)).sort((a,b)=>b.n-a.n).slice(0,3).sort((a,b)=>other.indexOf(a)-other.indexOf(b)):[];
+  const sets=few?pick.map((o,i)=>({n:o.g,c:'var(--c'+(i+1)+')',P:NB.filter(p=>p.g===o.g)})):P.length?[{n:focus||mine,c:'var(--c1)',P}]:[];if(few&&P.length)sets.push({n:'Yours: '+mine,c:'var(--ink)',P});
+  const W=svg.clientWidth||340,H=svg.clientHeight||260,L=52,R=few?14:20,T=18,B=30,every=sets.flatMap(s=>s.P.map(p=>({...p,n:s.n,c:s.c}))).sort((a,b)=>a.d-b.d),V=every.map(p=>p.v).sort((a,b)=>a-b);
+  svg.replaceChildren();svg.setAttribute('viewBox',`0 0 ${W} ${H}`);const add=draws(svg);
+  /* A few freak sales must not squash everything else: they are marked at the top edge. */
+  const q9=V[Math.floor(V.length*.94)]||0,cap=V.length>11&&V[V.length-1]>q9*1.5?q9*1.12:Infinity,big=Math.max(0,...V.filter(v=>v<=cap)),far=big&&lines.ask!=null&&lines.ask>big*1.8;
+  const marks=[[far?null:lines.ask,'Asking'],[lines.paid!=null&&big&&lines.paid>big*1.8?null:lines.paid,'Paid']].filter(m=>m[0]!=null);
+  let top=Math.max(1,big,...marks.map(m=>m[0]))*1.03;const st=[1,2,2.5,5,10].map(m=>m*10**Math.floor(Math.log10(top/3))).find(s=>top/s<=5.2)||top/3;top=Math.ceil(top/st)*st;
+  const X=d=>L+(W-L-R)*(d-now+range)/range,Y=v=>T+(H-T-B)*(1-Math.min(v,top)/top),short=v=>'$'+(v>=1000?(v/1000).toFixed(v%1000?1:0)+'k':v%1?v.toFixed(1):v);
+  for(let v=0;v<=top+1e-9;v+=st){add('line',{x1:L,x2:W-R,y1:Y(v),y2:Y(v),stroke:'var(--line)'});add('text',{x:L-8,y:Y(v)+5,'text-anchor':'end'},short(+v.toFixed(2)))}
+  {const from=new Date((now-range)*DAY),tick=(d,tx)=>{const x=X(d);if(x>L+8&&x<W-R-8)add('text',{x,y:H-7,'text-anchor':'middle'},tx)};
+    if(range>40)for(let m=1,step=range>100?(W>560?1:2):1;m<14;m+=step){const u=Date.UTC(from.getUTCFullYear(),from.getUTCMonth()+m,1);tick(u/DAY,new Date(u).toLocaleDateString('en-US',{month:'short',timeZone:'UTC'}))}
+    else for(let d=now-25;d<=now;d+=10)tick(d,new Date(d*DAY).toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:'UTC'}))}
+  for(const[v,n]of marks){add('line',{x1:L,x2:W-R,y1:Y(v),y2:Y(v),stroke:'var(--mute)','stroke-width':1.5,'stroke-dasharray':n==='Paid'?'2 5':'7 5'});add('text',{x:L+6,y:Y(v)-6,class:'on'},n+' '+usd(v))}
+  const ends=[];
+  for(const s of sets){const solo=sets.length===1,line=s.P.length>3?trend(s.P,now-range,now,range>100?12:8).map(p=>({x:X(p.d),y:Y(p.v)})):[];
+    if(line.length>1&&solo)add('path',{d:curve(line)+'L'+line[line.length-1].x+' '+Y(0)+'L'+line[0].x+' '+Y(0)+'Z',fill:s.c,opacity:.12});
+    if(solo||line.length<2)for(const p of s.P){const o=line.length>1;if(p.v>top)add('path',{d:`M${X(p.d)-5} ${T-3}h10l-5 -8z`,fill:s.c,opacity:.6});else add('circle',{cx:X(p.d),cy:Y(p.v),r:o?4:5.5,fill:p.s==='You'?'var(--c2)':s.c,opacity:o&&p.s!=='You'?.35:1})}
+    if(line.length>1){add('path',{d:curve(line),fill:'none',stroke:s.c,'stroke-width':3,'stroke-linecap':'round','stroke-linejoin':'round'});const e=line[line.length-1];add('circle',{cx:e.x,cy:e.y,r:6,fill:s.c,stroke:'var(--bg)','stroke-width':2});ends.push(e)}}
+  if(!sets.length)add('text',{x:L+(W-L-R)/2,y:H/2,'text-anchor':'middle'},c.grader==='Raw'?'Add prices you see to track this card':'New sales will appear here');
+  const over=every.filter(p=>p.v>top).length,k=(col,tx,b)=>{const e=el('span'),i=el('i');i.style.background=col;e.append(i,tx);if(b)e.append(' ',el('b',b));return e};
+  $('ck').replaceChildren(...(few?sets.map(s=>k(s.c,s.n,usd(recent(s.P)))):P.length>3?[el('span','Line: how the middle price moved. Faint dots: each sale.')]:[]),...(P.some(p=>p.s==='You')?[k('var(--c2)','Added by you')]:[]),...(over?[el('span','\u25b2 '+(over===1?'1 sale':over+' sales')+' above this chart, up to '+usd(V[V.length-1]))]:[]),...(far?[el('span','Your asking price, '+usd(lines.ask)+', is above this chart')]:[]));
+  /* Touch or slide: the nearest sale is spelled out above the chart. */
+  const g=add('g',{}),say2=p=>{g.replaceChildren();const out=$('cr');if(!p){out.replaceChildren(every.length?'Touch the chart to see each sale':'');return}
+    const mk=draws(g),y=p.v>top?T-7:Y(p.v);mk('line',{x1:X(p.d),x2:X(p.d),y1:T-6,y2:H-B,stroke:'var(--ink)','stroke-width':1});mk('circle',{cx:X(p.d),cy:y,r:7,fill:p.c,stroke:'var(--ink)','stroke-width':2});
+    out.replaceChildren(el('b',usd(p.v)),' '+[sets.length>1?p.n:'',iso(p.d),p.s==='You'?'added by you':p.s].filter(Boolean).join(', '))};
+  let at=-1;const near=e=>{if(!every.length)return;const b=svg.getBoundingClientRect(),x=(e.clientX-b.left)*W/b.width,y=(e.clientY-b.top)*H/b.height;let m=1e9;every.forEach((p,i)=>{const n=Math.abs(X(p.d)-x)*3+Math.abs(Y(p.v)-y);if(n<m){m=n;at=i}});say2(every[at])};
+  svg.onpointerdown=svg.onpointermove=near;svg.onkeydown=e=>{const s={ArrowRight:1,ArrowLeft:-1}[e.key];if(!s||!every.length)return;e.preventDefault();at=at<0?every.length-1:Math.min(every.length-1,Math.max(0,at+s));say2(every[at])};say2(null);
   const table=(id,h,rows,note)=>{const b=$(id);b.replaceChildren();if(!rows.length)return;b.append(el('div',h,'nm'));const u=el('ul');for(const[a,z,w]of rows){const li=el('li',null,'pick'),t=el('span',a);if(w!=null){const k=el('i');k.style.cssText='display:block;height:6px;border-radius:3px;margin-top:4px;background:var(--ink);width:'+Math.max(1,w*100)+'%';t.append(k)}li.append(t,el('b',z));u.append(li)}b.append(u);if(note)b.append(el('small',note))};
   const nb2=nearby(c).map(o=>o.v);table('cn2','Nearby grades, past year',nearby(c).map(o=>[o.g+', '+(o.n===1?'1 sale':o.n+' sales')+', last '+iso(o.d),usd(o.v)]),'Same card, up to one grade higher or lower. Prices are the middle of the 5 latest sales. For comparison only, not counted in your total.'+(nb2.length&&Math.max(...nb2)>Math.min(...nb2)*8?' These prices vary a lot, so some may be a different version.':''));
   const pp=pop(c);$('cp').replaceChildren(...(c.psa?[el('div',psaLine(c),'nm'),el('small','Checked '+iso(Date.parse(c.psa.d)/DAY)+'.')]:[]));if(pp){for(const[i,v]of pp.p.v.entries()){const d=el('div');d.id='cp'+i;$('cp').append(d);const top=Math.max(1,...v.by.map(b=>b[1]));table('cp'+i,'CGC population: '+v.t.toLocaleString()+' graded',v.by.map(b=>[b[0],b[1].toLocaleString(),b[1]/top]),v.n+'. Checked '+iso(Date.parse(v.d)/DAY)+'.')}if(!pp.p.sure)$('cp').prepend(el('small',pp.p.v.length>1?'CGC lists more than one version and does not say which is which, so all possible matches are shown.':'This is the closest match in CGC\u2019s report. Check the version.','warn'))}

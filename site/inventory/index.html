@@ -13,7 +13,7 @@
 @font-face{font-family:Barlow;font-weight:600;font-display:swap;src:url(vendor/b600.woff2)}
 @font-face{font-family:'Barlow Condensed';font-weight:600;font-display:swap;src:url(vendor/c600.woff2)}
 @font-face{font-family:'Barlow Condensed';font-weight:700;font-display:swap;src:url(vendor/c700.woff2)}
-:root{color-scheme:light dark;--bg:light-dark(#fff,#0b1026);--ink:light-dark(#0d1433,#eef1ff);--mute:light-dark(#525a7a,#a9b1d6);--line:light-dark(#d5d9ea,#2a3260);--band:#1238d8;--sun:#ffd21f;--panel:light-dark(#f1f3fc,#151c40);--up:light-dark(#0b7a3b,#6fdc9d);--down:light-dark(#b3261e,#ff9d94)}
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0b1026);--ink:light-dark(#0d1433,#eef1ff);--mute:light-dark(#525a7a,#a9b1d6);--line:light-dark(#d5d9ea,#2a3260);--band:#1238d8;--sun:#ffd21f;--c1:light-dark(#257de0,#338ced);--c2:light-dark(#f47230,#e76624);--c3:light-dark(#00b894,#00a888);--panel:light-dark(#f1f3fc,#151c40);--up:light-dark(#0b7a3b,#6fdc9d);--down:light-dark(#b3261e,#ff9d94)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,system-ui,sans-serif;overflow-x:clip}
@@ -61,11 +61,12 @@ label{display:block;font-weight:500;font-size:.9375rem}label input,label select{
 .item{display:grid;grid-template-columns:minmax(0,1fr) 48px;align-items:center;gap:6px}
 .chart{width:48px;padding:0}.chart svg{width:24px;height:24px}
 #list li:has(.gs){padding-bottom:12px}.gs{grid-column:1/-1;display:flex;gap:8px;overflow-x:auto;padding:3px 3px 6px;margin-inline:-3px}
-.gt{flex:none;display:block;width:118px;min-height:0;padding:8px 10px;text-align:start;font-size:.8125rem;line-height:1.35}.gt b{display:block;font-size:1rem;font-variant-numeric:tabular-nums}.gt svg{display:block;width:98px;height:30px;margin-top:4px;overflow:visible}.gt span{font-weight:400;color:var(--mute)}
+.gt{flex:none;display:block;width:156px;min-height:0;padding:9px 11px;text-align:start;font-size:.8125rem;line-height:1.35}.gt b{display:block;font-size:1.25rem;line-height:1.3;font-variant-numeric:tabular-nums}.gt svg{display:block;width:134px;height:42px;margin-top:6px;overflow:visible}.gt span{font-weight:400;color:var(--mute)}
 #cg2{display:flex;gap:8px;overflow-x:auto;padding:3px;margin:10px -3px 0}#cg2 button{flex:none;min-height:44px;padding:0 14px}#cg2 button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
-#cd{width:min(920px,100%);height:min(720px,100dvh)}
-#plot{width:100%;height:clamp(240px,46vh,380px);display:block;margin-top:8px}
-#plot text{fill:var(--mute);font:500 13px Barlow,system-ui,sans-serif}
+#cd{width:min(920px,100%);height:min(860px,100dvh)}
+#plot{width:100%;height:clamp(250px,46vh,400px);display:block;margin-top:2px;touch-action:pan-y;cursor:crosshair;border-radius:6px}
+#ck{margin-top:14px}#cr{min-height:28px;margin-top:6px;color:var(--mute)}#cr b{color:var(--ink);font-size:1.25rem;line-height:1.3;margin-inline-end:4px}#ck b{color:var(--ink)}
+#plot text{fill:var(--mute);font:500 14px Barlow,system-ui,sans-serif}#plot text.on{fill:var(--ink);paint-order:stroke;stroke:var(--bg);stroke-width:4px}
 #cn2 .nm,#cp .nm{margin-top:20px}
 .key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:.875rem;color:var(--mute)}.key i{display:inline-block;width:12px;height:12px;border-radius:50%;margin-inline-end:6px;vertical-align:-1px}
 .seg{display:flex;gap:8px;margin-top:12px}.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
@@ -146,7 +147,7 @@ body.locked>:not(#lock){display:none!important}
 <div class="row"><button class="main" type="button" id="sr">Read printed number</button><label class="btn">Choose photos<input type="file" id="pick" accept="image/*" multiple></label><button type="button" id="sx">Close</button></div></dialog>
 <dialog id="cd"><h2 id="ct"></h2><small id="cu"></small><div id="cg2" role="group" aria-label="Grade"></div><div class="big" id="cv" style="font-size:3rem"></div><small id="cw"></small>
 <div class="seg" role="group" aria-label="Time range"><button type="button" data-d="30">30 days</button><button type="button" data-d="90">90 days</button><button type="button" data-d="366">1 year</button></div>
-<svg id="plot" role="img" aria-label="Sale prices over time"></svg><div class="key" id="ck"></div><div id="cn2"></div><div id="cp"></div>
+<div class="key" id="ck"></div><div id="cr" role="status"></div><svg id="plot" role="img" tabindex="0" aria-label="Sale prices over time. Use the left and right arrow keys to hear each sale."></svg><div id="cn2"></div><div id="cp"></div>
 <form id="lf" style="margin-top:18px"><div class="nm">Add a price you saw</div><div class="log"><label>Price<input id="lp" inputmode="decimal" required></label><label>Date<input id="ld" type="date" required></label><button>Add</button></div></form>
 <ul id="ll"></ul><div class="row"><button class="main" type="button" id="cc">Close</button></div></dialog>
 <script src="lock.js"></script>
