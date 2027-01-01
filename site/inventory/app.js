@@ -110,7 +110,7 @@ function draw(){
   const rows=w.filter(([c])=>(!show||onEbay(c)===(show==='on'))&&q.every(t=>flat([c.name,c.set,c.number,c.year,c.grader,c.grade,c.variety,c.cert].join(' ')).includes(t)));
   rows.sort({new:(a,b)=>(b[0].added||'').localeCompare(a[0].added||''),val:(a,b)=>val(b)-val(a),gain:(a,b)=>gn(b)-gn(a),ask:(a,b)=>(b[0].ask??-1)-(a[0].ask??-1),name:(a,b)=>a[0].name.localeCompare(b[0].name),none:(a,b)=>(a[1]?1:0)-(b[1]?1:0)}[by]);
   $('list').replaceChildren(...rows.map(([c,x])=>{
-    const li=el('li'),b=el('button',null,'card'),s=el('div',null,'slab '+c.grader),m=el('div'),v=el('div',x?usd(x.v):'No price','val');
+    const li=el('li'),b=el('button',null,'card'),s=el('div',null,'slab '+c.grader+(c.pristine&&c.grader==='CGC'&&c.grade==='10'?' pris':'')),m=el('div'),v=el('div',x?usd(x.v):'No price','val');
     s.append(el('span',c.grader==='Raw'?'Raw':c.grader),el('b',c.grade==='Authentic'?'Auth':c.grade||'\u2013'));
     m.append(el('div',c.name+(c.number?' #'+c.number.replace(/^#/,''):''),'nm'),el('small',[c.year,c.set,c.variety,c.pristine?'Pristine':'',c.lang!=='English'?c.lang:''].filter(Boolean).join(', ')));
     const hint=!x&&!c.pending&&find(c).length;m.append(el('small',c.pending?c.note||'Waiting for card details':x?x.why:hint?'Possible match, tap to check':c.grader==='Raw'?'Not graded':(c.sales||[]).length?'Sold for '+c.sales.map(x=>usd(x[1])).join(' and ')+', which looks out of line':'No recorded sales yet'));const nb=nearby(c),pp=pop(c);if(c.psa)m.append(el('small',psaLine(c)));if(c.cp&&!pp)m.append(el('small',cpLine(c)));if(pp)m.append(el('small',pp.line));if(onEbay(c))m.append(el('span','On eBay'+(c.ask!=null?', '+usd(c.ask):''),'tag'));else if(c.ask!=null)m.append(el('small','Asking '+usd(c.ask)));
