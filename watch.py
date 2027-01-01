@@ -51,6 +51,14 @@ class WatchList:
                 open(os.path.join(HERE, "watch_sales.json")))
         st.setdefault("watch_turn", {})
         st.setdefault("near_sales", {})  # same card, up to one grade higher or lower
+        # When a card's rules were wrong, raise its "redo" to drop what they let in.
+        done, self.redone = st.setdefault("watch_redo", {}), []
+        for c in self.cards:
+            if c.get("redo", 0) > done.get(c["id"], 0):
+                done[c["id"]] = c["redo"]
+                self.redone.append(c)
+                for kept in ("watch_sales", "near_sales"):
+                    st[kept].pop(c["id"], None)
 
     def right_grade(self, card, title):
         pristine = "pristine" in str(title).lower()
@@ -140,7 +148,7 @@ class WatchList:
 
     def nearby(self, count=None):
         """Look for sales of nearby grades for cards that rarely sell."""
-        cards, seen = self.turn("near", count, self.thin())
+        cards, seen = self.turn("near", count, self.redone or self.thin())
         looks = [self.near_fanatics] + ([self.near_ebay] if self.w.left("calls") else [])
         for look in looks:
             for card in cards:
