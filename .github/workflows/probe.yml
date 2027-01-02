@@ -6,8 +6,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     env:
-      EBAY_CLIENT_ID: ${{ secrets.EBAY_CLIENT_ID }}
-      EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}
+      K: ${{ secrets.COMPS_APIKEY }}
     steps:
       - uses: actions/checkout@v7
       - run: python3 -u probe.py
