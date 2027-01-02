@@ -3,7 +3,8 @@
 Usage: make_prices.py cc_paper.db charizard.json prices.json
 Rows with "c" belong to one card on the watch list. Rows with "x" hold extras for one
 card: "near" (sales of nearby grades) and "pop" (CGC population), never prices. "h" is the sale history:
-[day number since 1970, price] or, for watch list cards, [day, price, source].
+[day number since 1970, price] or, for watch list cards, [day, price, source, sale id, title].
+"near" is [day, price, source, grade, sale id, title].
 """
 import json, os, re, sqlite3, statistics, sys, time, collections
 db, state, out = sys.argv[1:4]
@@ -46,7 +47,8 @@ root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 load = lambda f: json.load(open(os.path.join(root, f)))
 found = data.get("watch_sales") or load("watch_sales.json")
 for c in load("watch_cards.json"):
-    sales = sorted((x for x in found.get(c["id"], {}).values() if x[0] > now - YEAR), reverse=True)
+    sales = sorted(([*x[:3], k[1:], *x[3:4]] for k, x in found.get(c["id"], {}).items()
+                    if x[0] > now - YEAR), reverse=True)
     if sales:
         p = [x[1] for x in sales]
         row("eBay and Fanatics", c["name"] + " " + c["set"], c["grader"], c["grade"], sales,
@@ -54,7 +56,8 @@ for c in load("watch_cards.json"):
 extra = {}
 for c in load("watch_cards.json"):
     own = [x for x in found.get(c["id"], {}).values() if x[0] > now - YEAR]
-    near = sorted(x for x in data.get("near_sales", {}).get(c["id"], {}).values() if x[0] > now - YEAR)
+    near = sorted([*x[:4], k[1:], *x[4:5]] for k, x in data.get("near_sales", {}).get(c["id"], {}).items()
+                  if x[0] > now - YEAR)
     if near and len(own) < 3:
         extra["ebay-" + c["id"]] = {"near": [[int(x[0] // 86400), *x[1:]] for x in near[-120:]]}
 pops = load("pop.json")

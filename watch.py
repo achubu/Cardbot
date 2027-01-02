@@ -51,6 +51,7 @@ class WatchList:
                 open(os.path.join(HERE, "watch_sales.json")))
         st.setdefault("watch_turn", {})
         st.setdefault("near_sales", {})  # same card, up to one grade higher or lower
+        self.recheck()
         # When a card's rules were wrong, raise its "redo" to drop what they let in.
         done, self.redone = st.setdefault("watch_redo", {}), []
         for c in self.cards:
@@ -59,6 +60,23 @@ class WatchList:
                 self.redone.append(c)
                 for kept in ("watch_sales", "near_sales"):
                     st[kept].pop(c["id"], None)
+
+    def recheck(self):
+        """Put every stored sale that has a title through today's rules again."""
+        st, out = self.w.state, 0
+        with open(os.path.join(HERE, "sale_titles.json")) as f:
+            titles = json.load(f)   # sales found before titles were kept
+        for c in self.cards:
+            for kind in ("watch_sales", "near_sales"):
+                rows, at = st[kind].get(c["id"], {}), 3 if kind == "watch_sales" else 4
+                for k, x in rows.items():
+                    if len(x) == at and k in titles:
+                        x.append(titles[k])
+                for k in [k for k, x in rows.items() if len(x) > at and not same(c, x[at])]:
+                    del rows[k]
+                    out += 1
+        if out:
+            self.w.log(f"Watch list: {out} past sales dropped, they are other versions")
 
     def right_grade(self, card, title):
         pristine = "pristine" in str(title).lower()
@@ -71,9 +89,9 @@ class WatchList:
         seen = self.w.state["watch_turn"].setdefault(kind, {})
         return sorted(cards, key=lambda c: seen.get(c["id"], 0))[:count], seen
 
-    def add_sale(self, card, key, when, price, source):
+    def add_sale(self, card, key, when, price, source, title=""):
         self.w.state["watch_sales"].setdefault(card["id"], {})[key] = [
-            int(when), round(price, 2), source]
+            int(when), round(price, 2), source, str(title)[:140]]
 
     def fanatics(self, card):
         """Refresh past sales, and return live Buy Now copies."""
@@ -87,7 +105,7 @@ class WatchList:
             price = w.money(x.get("current_price")) or w.money(x.get("asking_price"))
             if price and sold and same(card, title) and self.right_grade(card, title):
                 fee = 1 if x.get("marketplace") == "FIXED" else 1 + w.s["buyer_premium"]
-                self.add_sale(card, f"F{x['id']}", sold, price * fee, "Fanatics")
+                self.add_sale(card, f"F{x['id']}", sold, price * fee, "Fanatics", title)
         for x in w.call("credits", w.list_api, status="LIVE", marketplace="FIXED",
                         sort="lowest_price", **ask):
             title = str(x.get("title") or "")
@@ -105,7 +123,7 @@ class WatchList:
                 when = datetime.datetime.fromisoformat(
                     str(x["last_sold"]).replace("Z", "+00:00")).replace(
                     tzinfo=datetime.timezone.utc).timestamp()
-                self.add_sale(card, f"E{x.get('item_id')}", when, price, "eBay")
+                self.add_sale(card, f"E{x.get('item_id')}", when, price, "eBay", title)
 
     def thin(self):
         """Graded cards with too few sales of their own to judge a price."""
@@ -119,11 +137,11 @@ class WatchList:
         if not (price and when and got and same(card, title)):
             return
         if self.right_grade(card, title):
-            self.add_sale(card, key, when, price, source)
+            self.add_sale(card, key, when, price, source, title)
         elif abs(float(got[1]) - float(card["grade"])) <= 1:
             label = " ".join(got) + (" Pristine" if "pristine" in title.lower() else "")
             self.w.state["near_sales"].setdefault(card["id"], {})[key] = [
-                int(when), round(price, 2), source, label]
+                int(when), round(price, 2), source, label, str(title)[:140]]
 
     def near_fanatics(self, card):
         w, g = self.w, float(card["grade"])
@@ -158,6 +176,12 @@ class WatchList:
                 except ApiError as e:
                     self.w.log(f"  nearby grades: {card['name']}: {e}")
                     break
+        if len(looks) == 2:   # found again with a title, or gone
+            for card in cards:
+                near = self.w.state["near_sales"].get(card["id"], {})
+                if seen.get(card["id"]) and any(len(x) > 4 for x in near.values()):
+                    for k in [k for k, x in near.items() if len(x) < 5]:
+                        del near[k]
         self.w.log(f"Nearby grades: {len(cards)} cards checked, "
                    f"{sum(map(bool, self.w.state['near_sales'].values()))} have some")
 

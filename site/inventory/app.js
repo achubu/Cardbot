@@ -38,15 +38,32 @@ function find(c){
   return out.sort((a,b)=>b.score-a.score).slice(0,6);
 }
 const best=h=>h[0]&&h[0].num&&!h[0].off.length&&h[0].score>=2.4?h[0].p:null;
-/* Sales from PSA's cert page, for cards that have few others. PSA files them by card and grade. */
-const psaSales=c=>(c.sales||[]).map(x=>[x[0],x[1],x[2]||'eBay']);
-/* One or two sales far above what better copies sell for are not a price. */
-function odd(c,v,n){if(n>2||!+c.grade)return false;const up=nearby(c).filter(o=>parseFloat(o.g.split(' ')[1])>=+c.grade&&(o.g.startsWith(c.grader)||o.g.startsWith('PSA'))).map(o=>o.v);return up.length>0&&v>Math.max(...up)*1.8}
+/* ---- which sales count ---- */
+/* The same rules as clean() in the private repository's alerts.py: change both together.
+   A sale is [day, price, source, id, title]. PSA's page gives a cert number as the id. */
+const isPsa=r=>/^\d{1,10}$/.test(r[3]||''),gradeNo=g=>parseFloat(String(g).match(/[\d.]+/)[0])+(/Pristine/.test(g)?.1:0);
+function level(a,least=3,times=3.5,v=r=>r[1]){if(a.length<least)return a;const m=mid(a.map(v));return a.filter(r=>v(r)>=m/times&&v(r)<=m*times)}
+function tidy(a,now){const out=[];for(const x of[...a].sort((p,q)=>p[0]-q[0]||p[1]-q[1])){const r=[x[0],+x[1],x[2]||'',String(x[3]||''),x[4]||''];
+    if(r[0]>now-366&&!out.some(o=>o[1]===r[1]&&r[0]-o[0]<4&&(!o[3]||!r[3]||o[3]===r[3]||o[3].length!==r[3].length)))out.push(r)}
+  for(const p of out.filter(isPsa)){const t=out.filter(r=>r[3]&&!isPsa(r)&&Math.abs(r[0]-p[0])<2&&Math.abs(r[1]-p[1])<=.06*p[1]).sort((a,b)=>Math.abs(a[1]-p[1])-Math.abs(b[1]-p[1]))[0];if(t)out.splice(out.indexOf(t),1)}
+  return out}
+function clean(c){const now=Math.floor(Date.now()/864e5),m=c.match&&(byKey.get(c.match)||c.last),w=byCard.get(c.id),no=new Set(c.not||[]),keep=new Set(c.keep||[]),left=[];
+  let good=tidy([...(w?w.h:[]),...(m&&m.h&&(!w||m.n>w.n)?m.h.map(h=>[h[0],h[1],h[2]||m.s]):[]),...(c.sales||[])],now);
+  const drop=(bad,why,sure)=>{bad=bad.filter(r=>sure||!keep.has(r[3]));left.push(...bad.map(r=>({r,why})));good=good.filter(r=>!bad.includes(r))};
+  drop(good.filter(r=>r[3]&&no.has(r[3])),'You marked it',1);
+  const psa=good.filter(isPsa),named=good.filter(r=>!isPsa(r)&&r[4]),raw=c.grader==='Raw';
+  if(/errata/i.test(c.variety||'')){if(named.length>=3)drop(psa,'PSA mixes two versions')}
+  else if(c.grader==='PSA'&&psa.length>=5){const a=psa[psa.length-5][0],b=psa[psa.length-1][0];drop(good.filter(r=>r[2]==='eBay'&&!isPsa(r)&&r[0]>a+1&&r[0]<b-1),"Not on PSA's list")}
+  const fine=raw?level(good,4,5):level(good);drop(good.filter(r=>!fine.includes(r)&&!isPsa(r)),'Price far from the others');
+  if(!raw&&+c.grade&&good.length<3){const mine=+c.grade+(c.pristine?.1:0),N=nearby(c),up=N.filter(o=>gradeNo(o.g)>mine).map(o=>o.all),down=N.filter(o=>gradeNo(o.g)<mine).map(o=>o.all);
+    drop(good.filter(r=>!isPsa(r)&&(up.length&&r[1]>2.5*Math.max(...up)||down.length&&r[1]<Math.min(...down)/4)),'Price does not fit the nearby grades')}
+  return{good,left}}
+/* Two clusters of prices usually mean that two versions are mixed. */
+function split(a){const v=a.map(r=>r[1]).sort((x,y)=>x-y);let at=0,big=2.2;for(let i=2;i<v.length-1;i++)if(v[i]/v[i-1]>=big){big=v[i]/v[i-1];at=i}return at?[mid(v.slice(0,at)),mid(v.slice(at))]:null}
 function worth(c){
   if(c.manual!=null)return{v:c.manual,why:'Your own value'};
-  const m=c.match&&(byKey.get(c.match)||c.last),w=byCard.get(c.id),p=w&&(!m||w.n>=m.n)?w:m;
-  const h=(!p||p.n<3)?psaSales(c):[];if(h.length>(p?p.n:0)&&!odd(c,mid(h.map(x=>x[1])),h.length))return{v:mid(h.map(x=>x[1])),why:(h.length===1?'1 sale':h.length+' sales')+(c.grader==='PSA'?' from PSA':'')+', last '+new Date(h[h.length-1][0]*864e5).toISOString().slice(0,10),p:{h,n:h.length,s:'eBay'}};
-  return p?{v:p.v,why:(p.n===1?'1 sale':p.n+' sales')+', last '+p.d,p}:null;
+  const h=clean(c).good,n=h.length,was=c.match&&!byKey.get(c.match)&&c.last;if(!n)return was&&was.v?{v:was.v,why:(was.n===1?'1 sale':was.n+' sales')+', last '+was.d,p:was}:null;
+  return{v:Math.min(mid(h.map(r=>r[1])),mid(h.slice(-5).map(r=>r[1]))),why:(n===1?'1 sale':n+' sales')+(h.every(isPsa)?' from PSA':'')+', last '+new Date(h[n-1][0]*864e5).toISOString().slice(0,10),p:{h,n,s:'eBay'}};
 }
 /* Cards that came from the eBay shop count as listed until you say otherwise. */
 const onEbay=c=>c.listed??/^ebay-\d+$/.test(c.id||'');
@@ -64,9 +81,9 @@ const nice=t=>t.replace(/\b[a-z]/g,m=>m.toUpperCase()).replace(/\b(Gx|Ex|Vmax|Vs
 /* ---- nearby grades and CGC population: shown for comparison, never used as the value ---- */
 /* Middle of the 5 latest sales, so an old spike does not hide where prices are now. */
 const recent=a=>mid([...a].sort((x,y)=>x.d-y.d).slice(-5).map(p=>p.v));
-const nearOf=c=>(extra.get(c.id)||{}).near||c.near||[];
-const nearby=c=>{const m=new Map();for(const[d,v,,g]of nearOf(c)){const o=m.get(g)||{g,p:[],d:0};o.p.push([d,v]);o.d=Math.max(o.d,d);m.set(g,o)}const n=o=>parseFloat(o.g.split(' ')[1])+(/Pristine/.test(o.g)?.1:0);return[...m.values()].map(o=>({...o,v:recent(o.p.map(([d,v])=>({d,v}))),n:o.p.length})).sort((a,b)=>n(a)-n(b)||a.g.localeCompare(b.g))};
-const nearPts=(c,g)=>(nearOf(c)).filter(h=>!g||h[3]===g).map(h=>({d:h[0],v:h[1],s:h[2],g:h[3]})).sort((a,b)=>a.d-b.d);
+const nearOf=c=>{const no=new Set(c.not||[]),by=new Map();for(const r of(extra.get(c.id)||{}).near||c.near||[])if(!(r[4]&&no.has(r[4])))by.set(r[3],[...(by.get(r[3])||[]),r]);return[...by.values()].flatMap(a=>level(a))};
+const nearby=c=>{const m=new Map();for(const[d,v,,g]of nearOf(c)){const o=m.get(g)||{g,p:[],d:0};o.p.push([d,v]);o.d=Math.max(o.d,d);m.set(g,o)}const n=o=>parseFloat(o.g.split(' ')[1])+(/Pristine/.test(o.g)?.1:0);return[...m.values()].map(o=>({...o,v:recent(o.p.map(([d,v])=>({d,v}))),all:mid(o.p.map(x=>x[1])),n:o.p.length})).sort((a,b)=>n(a)-n(b)||a.g.localeCompare(b.g))};
+const nearPts=(c,g)=>(nearOf(c)).filter(h=>!g||h[3]===g).map(h=>({d:h[0],v:h[1],s:h[2],g:h[3],id:h[4],t:h[5]})).sort((a,b)=>a.d-b.d);
 /* The trend: sales are grouped into equal stretches of time, and the line joins each
    group's middle price, so one odd sale does not bend it. */
 function trend(P,from,to,parts=12){const w=(to-from)/parts,m=new Map();for(const p of P){const k=Math.min(parts-1,Math.max(0,Math.floor((p.d-from)/w)));if(!m.has(k))m.set(k,[]);m.get(k).push(p)}
@@ -113,7 +130,7 @@ function draw(){
     const li=el('li'),b=el('button',null,'card'),s=el('div',null,'slab '+c.grader+(c.pristine&&c.grader==='CGC'&&c.grade==='10'?' pris':'')),m=el('div'),v=el('div',x?usd(x.v):'No price','val');
     s.append(el('span',c.grader==='Raw'?'Raw':c.grader),el('b',c.grade==='Authentic'?'Auth':c.grade||'\u2013'));
     m.append(el('div',c.name+(c.number?' #'+c.number.replace(/^#/,''):''),'nm'),el('small',[c.year,c.set,c.variety,c.pristine?'Pristine':'',c.lang!=='English'?c.lang:''].filter(Boolean).join(', ')));
-    const hint=!x&&!c.pending&&find(c).length;m.append(el('small',c.pending?c.note||'Waiting for card details':x?x.why:hint?'Possible match, tap to check':c.grader==='Raw'?'Not graded':(c.sales||[]).length?'Sold for '+c.sales.map(x=>usd(x[1])).join(' and ')+', which looks out of line':'No recorded sales yet'));const nb=nearby(c),pp=pop(c);if(c.psa)m.append(el('small',psaLine(c)));if(c.cp&&!pp)m.append(el('small',cpLine(c)));if(pp)m.append(el('small',pp.line));if(onEbay(c))m.append(el('span','On eBay'+(c.ask!=null?', '+usd(c.ask):''),'tag'));else if(c.ask!=null)m.append(el('small','Asking '+usd(c.ask)));
+    const hint=!x&&!c.pending&&find(c).length;m.append(el('small',c.pending?c.note||'Waiting for card details':x?x.why:hint?'Possible match, tap to check':c.grader==='Raw'?'Not graded':clean(c).left.length?'Sales found, but they look like other versions':'No recorded sales yet'));const nb=nearby(c),pp=pop(c);if(c.psa)m.append(el('small',psaLine(c)));if(c.cp&&!pp)m.append(el('small',cpLine(c)));if(pp)m.append(el('small',pp.line));if(onEbay(c))m.append(el('span','On eBay'+(c.ask!=null?', '+usd(c.ask):''),'tag'));else if(c.ask!=null)m.append(el('small','Asking '+usd(c.ask)));
     if(x&&c.paid!=null){const d=x.v-c.paid;v.append(el('small',usd(d,true),d>=0?'up':'down'))}
     b.append(s,m,v);b.onclick=()=>open(c);const k=el('button',null,'chart');k.setAttribute('aria-label','Price chart for '+c.name);k.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v16h16M8 15l4-5 3 3 5-7"/></svg>';k.onclick=()=>chart(c);li.className='item'+(onEbay(c)?' gold':'');li.append(b,k);const go=jump(c);if(go)li.append(go);if(nb.length){const t=el('div',null,'gs');t.setAttribute('role','group');t.setAttribute('aria-label','Other grades of '+c.name);t.append(...nb.map(o=>tile(c,o)));li.append(t)}return li}));
   if(cards.length&&!rows.length)$('list').append(el('li','No cards to show here.'));
@@ -218,7 +235,7 @@ let shown=null,range=366,focus=null;
 const DAY=864e5,iso=d=>new Date(d*DAY).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'});
 const mid=a=>{const s=[...a].sort((x,y)=>x-y),n=s.length;return n%2?s[(n-1)/2]:(s[n/2-1]+s[n/2])/2};
 function points(c){const x=worth({...c,manual:null}),p=x&&x.p,own=(c.log||[]).map((l,i)=>({d:l.d,v:l.v,s:'You',i}));
-  return[...(p&&p.h||[]).map(h=>({d:h[0],v:h[1],s:h[2]||p.s})),...own].sort((a,b)=>a.d-b.d)}
+  return[...(p&&p.h||[]).map(h=>({d:h[0],v:h[1],s:h[2]||p.s,id:h[3],t:h[4]})),...own].sort((a,b)=>a.d-b.d)}
 function chart(c,g){shown=c.id;focus=g||null;$('ld').value=new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,10);$('lp').value='';const P=g?nearPts(c,g):[...points(c),...nearPts(c)].sort((x,y)=>x.d-y.d),old=P.length?Math.floor(Date.now()/DAY)-P[0].d:0;range=old>90?366:old>30?90:30;if(!$('cd').open)$('cd').showModal();plot()}
 function plot(){
   const c=cards.find(x=>x.id===shown);if(!c||!$('cd').open)return;
@@ -263,8 +280,14 @@ function plot(){
   const table=(id,h,rows,note)=>{const b=$(id);b.replaceChildren();if(!rows.length)return;b.append(el('div',h,'nm'));const u=el('ul');for(const[a,z,w]of rows){const li=el('li',null,'pick'),t=el('span',a);if(w!=null){const k=el('i');k.style.cssText='display:block;height:6px;border-radius:3px;margin-top:4px;background:var(--ink);width:'+Math.max(1,w*100)+'%';t.append(k)}li.append(t,el('b',z));u.append(li)}b.append(u);if(note)b.append(el('small',note))};
   const nb2=nearby(c).map(o=>o.v);table('cn2','Nearby grades, past year',nearby(c).map(o=>[o.g+', '+(o.n===1?'1 sale':o.n+' sales')+', last '+iso(o.d),usd(o.v)]),'Same card, up to one grade higher or lower. Prices are the middle of the 5 latest sales. For comparison only, not counted in your total.'+(nb2.length&&Math.max(...nb2)>Math.min(...nb2)*8?' These prices vary a lot, so some may be a different version.':''));
   const pp=pop(c);$('cp').replaceChildren(...(c.cp&&!pp?[el('div',cpLine(c),'nm'),el('small','Checked '+iso(Date.parse(c.cp.d)/DAY)+'.')]:c.psa?[el('div',psaLine(c),'nm'),el('small','Checked '+iso(Date.parse(c.psa.d)/DAY)+'.')]:[]));if(pp){for(const[i,v]of pp.p.v.entries()){const d=el('div');d.id='cp'+i;$('cp').append(d);const top=Math.max(1,...v.by.map(b=>b[1]));table('cp'+i,'CGC population: '+v.t.toLocaleString()+' graded',v.by.map(b=>[b[0],b[1].toLocaleString(),b[1]/top]),v.n+'. Checked '+iso(Date.parse(v.d)/DAY)+'.')}if(!pp.p.sure)$('cp').prepend(el('small',pp.p.v.length>1?'CGC lists more than one version and does not say which is which, so all possible matches are shown.':'This is the closest match in CGC\u2019s report. Check the version.','warn'))}
-  const rows=all.filter(p=>p.d>=now-range).reverse().slice(0,12);
-  $('ll').replaceChildren(...rows.map(p=>{const li=el('li',null,'pick'),s=el('span',iso(p.d)+', '+(p.s==='You'?'added by you':p.s));li.append(s,el('b',usd(p.v)));if(p.s==='You'){const b=el('button','Remove');b.style.minHeight='44px';b.onclick=()=>saveLog(c,(c.log||[]).filter((_,i)=>i!==p.i));li.append(b)}return li}));
+  /* Every sale with its title, so a wrong version can be spotted and taken out. */
+  const mark=(id,out)=>{const no=new Set(c.not||[]),yes=new Set(c.keep||[]);out?(no.add(id),yes.delete(id)):(no.delete(id),yes.add(id));if(db)db.doc('cards/'+c.id).update({not:[...no],keep:[...yes]}).catch(()=>{$('cw').textContent='That was not saved. Try again.'})};
+  const item=(p,why)=>{const li=el('li',null,'pick sale'),s=el('span'),u=/^\d{11,13}$/.test(p.id||'')?'https://www.ebay.com/itm/'+p.id:/^\d{7,10}$/.test(p.id||'')?'https://www.psacard.com/cert/'+p.id:'';
+    s.append(el('span',iso(p.d)+', '+(p.s==='You'?'added by you':p.s)+(why?'. '+why:'')));if(p.t)s.append(el('small',p.t));if(u){const a=el('a',u.includes('ebay')?'View sold listing':'View PSA cert');a.href=u;a.target='_blank';a.rel='noopener';s.append(a)}
+    li.append(s,el('b',usd(p.v)));const btn=(t,f)=>{const b=el('button',t);b.type='button';b.setAttribute('aria-label',t+': '+usd(p.v)+' on '+iso(p.d));b.onclick=f;li.append(b)};
+    if(p.s==='You')btn('Remove',()=>saveLog(c,(c.log||[]).filter((_,i)=>i!==p.i)));else if(p.id)why?btn('Count it',()=>mark(p.id,false)):btn('Not mine',()=>mark(p.id,true));return li};
+  const two=focus?null:split(clean(c).good),L0=focus?[]:clean(c).left.filter(x=>x.r[0]>=now-range).reverse(),rows=all.filter(p=>p.d>=now-range).reverse();
+  $('ll').replaceChildren(...(two?[el('li','These sales fall into two price groups, about '+usd(two[0])+' and '+usd(two[1])+'. That often means two versions, so check the titles.','note')]:[]),...rows.slice(0,20).map(p=>item(p)),...(L0.length?[el('li','Left out','nm'),...L0.slice(0,20).map(({r,why})=>item({d:r[0],v:r[1],s:r[2],id:r[3],t:r[4]},why))]:[]));
 }
 const saveLog=(c,log)=>db?db.doc('cards/'+c.id).update({log}).catch(()=>{$('cw').textContent='That was not saved. Try again.'}):0;
 $('lf').onsubmit=e=>{e.preventDefault();const c=cards.find(x=>x.id===shown),v=parseFloat($('lp').value.replace(/[$,]/g,'')),d=Math.floor(Date.parse($('ld').value+'T00:00:00Z')/DAY);if(!c||!(v>=0)||!d)return;$('lp').value='';saveLog(c,[...(c.log||[]),{d,v}])};
