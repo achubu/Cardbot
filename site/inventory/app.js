@@ -66,7 +66,7 @@ function worth(c){
   return{v:Math.min(mid(h.map(r=>r[1])),mid(h.slice(-5).map(r=>r[1]))),why:(n===1?'1 sale':n+' sales')+(h.every(isPsa)?' from PSA':'')+', last '+new Date(h[n-1][0]*864e5).toISOString().slice(0,10),p:{h,n,s:'eBay'}};
 }
 /* Cards that came from the eBay shop count as listed until you say otherwise. */
-const onEbay=c=>c.listed??/^ebay-\d+$/.test(c.id||'');
+const onEbay=c=>!c.sold&&(c.listed??/^ebay-\d+$/.test(c.id||''));
 const link=c=>!onEbay(c)?'':c.url||(/^ebay-\d+$/.test(c.id||'')?'https://www.ebay.com/itm/'+c.id.slice(5):'');
 const certUrl=c=>!c.cert?'':c.grader==='PSA'?'https://www.psacard.com/cert/'+c.cert:c.grader==='CGC'?'https://www.cgccards.com/certlookup/'+c.cert+'/':c.grader==='BGS'?'https://www.beckett.com/grading/card-lookup?item_type=BGS&item_id='+c.cert:'';
 const SAFE=/^https:\/\/www\.(ebay|psacard|cgccards|beckett)\.com\//;
@@ -138,25 +138,66 @@ $('sq').onclick=()=>$('sl').close();
 $('sf').onsubmit=async e=>{e.preventDefault();const t=$('sa').value.replace(/[$,\s]/g,''),n=parseFloat(t);if(t&&!(n>=0)){$('se').textContent='Enter the price as a number, such as 45.';return}
   $('sm2').disabled=true;try{await db.doc('cards/'+selling).update({listed:true,...(t?{ask:n}:{})});$('sl').close();say('Marked as listed.')}catch{$('se').textContent='That was not saved. Try again.'}$('sm2').disabled=false};
 
+/* ---- sold cards and taxes ---- */
+const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,10),money=i=>{const t=$(i).value.replace(/[$,\s]/g,'');return t===''?null:/^\d*\.?\d+$|^\d+\.$/.test(t)?+t:NaN};
+let ledger=null,selt=null,feeSet=false,year=+today().slice(0,4),actual=null;
+const SF=['oprice','oship','ofee','oad','olabel','opaid','oextra'];
+/* line is a row of the tax report, for a sale that is only in eBay's report. */
+function sold(c,line){selt=c||line;actual=line&&line.from==='eBay report'?line:c&&c.sold&&ledger?Tax.report(cards,ledger,c.sold.date.slice(0,4)).rows.find(q=>q.card&&q.card.id===c.id&&q.from==='eBay report')||null:null;
+  const s=c&&c.sold||{},put=(i,v)=>$(i).value=v==null?'':v;$('oh').textContent=(c&&!c.sold?'Sold ':'Sale of ')+(c?c.name:line.n);$('oerr').textContent='';$('ofs').hidden=!!actual;$('ofs').disabled=!!actual;
+  $('oact').textContent=actual?'eBay report: sold for '+usd(actual.sale)+(actual.ship?' plus '+usd(actual.ship)+' shipping':'')+(actual.refund?', refunded '+usd(actual.refund):'')+', fees and costs '+usd(Tax.sum(Object.values(actual.f)))+'.':c&&s.est?'The price is from your listing and the fee is an estimate. If you took an offer, correct the price.':'';
+  put('odate',s.date||today());put('oprice',s.price??(c&&c.ask));put('oship',s.ship);put('ofee',s.fee);put('oad',s.ad);put('olabel',s.label);const e=c||ledger[line.key]||{};put('opaid',e.paid);put('oextra',e.extra);
+  feeSet=!!(c&&c.sold&&!s.est);if(!feeSet)guess();$('oun').hidden=!(c&&c.sold);$('so').showModal()}
+function guess(){if(feeSet)return;const p=money('oprice'),h=money('oship')||0;$('ofee').value=p?Tax.estimate(p,h).toFixed(2):''}
+$('oprice').oninput=$('oship').oninput=guess;$('ofee').oninput=()=>{feeSet=true};$('ox').onclick=()=>$('so').close();
+$('of').onsubmit=async e=>{e.preventDefault();const v=Object.fromEntries(SF.map(i=>[i.slice(1),money(i)]));if(Object.values(v).some(Number.isNaN))return void($('oerr').textContent='Enter amounts as numbers, such as 45 or 4.50.');
+  const c=selt&&selt.id?cards.find(x=>x.id===selt.id):null;if(!actual&&(v.price==null||!$('odate').value))return void($('oerr').textContent='Enter the sale price and date.');$('osave').disabled=true;
+  try{if(c)await db.doc('cards/'+c.id).update({paid:v.paid,extra:v.extra,...(actual?{}:{listed:false,sold:{...(c.sold||{}),item:Tax.itemOf(c),date:$('odate').value,price:v.price,ship:v.ship||0,fee:v.fee||0,ad:v.ad||0,label:v.label||0,est:false}})});
+    else{const k=selt.key;ledger=await db.book('Save what a card cost',m=>{if(m[k])Object.assign(m[k],{paid:v.paid,extra:v.extra})})}
+    $('so').close();say('Sale saved.');if($('tx').open)taxes()}catch{$('oerr').textContent='That was not saved. Try again.'}$('osave').disabled=false};
+$('oun').onclick=async()=>{const c=cards.find(x=>x.id===selt.id),i=Tax.itemOf(c);try{await db.doc('cards/'+c.id).update({sold:null,listed:false,...(i?{unsold:[...(c.unsold||[]),i],skip:i}:{})});$('so').close();say(c.name+' is back in your inventory.')}catch{$('oerr').textContent='That was not saved. Try again.'}};
+function taxes(){const all=[...cards.filter(c=>c.sold).map(c=>c.sold.date),...Object.values(ledger||{}).map(e=>e.d)].map(d=>+String(d).slice(0,4)).filter(Boolean),ys=[...new Set([+today().slice(0,4),year,...all])].sort((a,b)=>b-a);
+  $('ty').replaceChildren(...ys.map(y=>{const o=el('option',y);o.value=y;o.selected=y===year;return o}));
+  const R=Tax.report(cards,ledger||{},year),t=R.t,line=(a,b,c)=>{const d=el('div',null,c||'');d.append(el('span',a),el('b',usd(b)));return d},neg=n=>n?-n:0;
+  $('tp').textContent=usd(t.profit);$('tpl').textContent='Profit in '+year+' from '+(R.sales===1?'1 sale':R.sales+' sales');
+  $('ts').replaceChildren(line('Card sales',t.sale),...(t.ship?[line('Shipping buyers paid',t.ship)]:[]),...(t.refund?[line('Refunds',neg(t.refund))]:[]),...R.names.map(n=>line(n,neg(t.f[n]))),line('What the cards cost you',neg(t.paid)),...(t.extra?[line('Grading and other card costs',neg(t.extra))]:[]));
+  const warn=[R.unknown?(R.unknown===1?'1 sale is':R.unknown+' sales are')+' missing what you paid, so the profit shown is too high.':'',R.guess?(R.guess===1?'1 sale uses':R.guess+' sales use')+' an estimated price and fee. Load your eBay report to replace '+(R.guess===1?'it.':'them.'):''].filter(Boolean);
+  $('tw').replaceChildren(...warn.map(x=>el('p',x)));$('tw').hidden=!warn.length;$('tcsv').disabled=!R.rows.length;
+  $('tl').replaceChildren(...[...R.rows].reverse().map(q=>{const li=el('li',null,'pick'),b=el('button',null,'trow'),x=el('span');x.append(el('span',q.n,'nm'),el('small',iso(Date.parse(q.d)/864e5)+', '+(q.cost?'cost':q.from==='Estimate'?'estimate':q.from==='You'?'entered by you':'from eBay')+(q.known?'':', add what you paid')));b.append(x,el('b',usd(q.profit)));
+    if(!q.cost)b.onclick=()=>sold(q.card&&cards.find(c=>c.id===q.card.id),q);else if(q.from==='You'){b.setAttribute('aria-label','Remove cost: '+q.n);b.onclick=()=>{$('tmsg').replaceChildren('Remove '+q.n+'? ');const y=el('button','Remove');y.type='button';y.onclick=async()=>{try{ledger=await db.book('Remove a cost',m=>{delete m[q.key]});$('tmsg').textContent='Removed.';taxes()}catch{$('tmsg').textContent='That was not removed. Try again.'}};$('tmsg').append(y);$('tmsg').scrollIntoView({block:'center'})}}else b.disabled=true;li.append(b);return li}));return R}
+$('taxBtn').onclick=async()=>{if(!db)return;$('tmsg').textContent=ledger?'':'Loading your eBay records';taxes();$('tx').showModal();try{ledger=await db.ledger();$('tmsg').textContent='';taxes()}catch(e){$('tmsg').textContent='Your eBay records could not be loaded. '+(e.say||'Close this and try again.')}};
+$('tq').onclick=()=>$('tx').close();$('ty').onchange=()=>{year=+$('ty').value;taxes()};
+$('trep').onchange=async e=>{const files=[...e.target.files];e.target.value='';if(!files.length)return;if(!ledger)return void($('tmsg').textContent='Your records are still loading. Try again in a moment.');$('tmsg').textContent='Reading the report';
+  try{const rows={},skip={};for(const f of files){const p=Tax.parse(await f.text());Object.assign(rows,p.rows);for(const[k,n]of Object.entries(p.skipped))skip[k]=(skip[k]||0)+n}
+    const n=Object.keys(rows).length;if(!n)throw Object.assign(new Error(),{message:'There are no sales or fees in that report.'});const before=new Set(Object.keys(ledger));
+    ledger=await db.book('Load an eBay report',m=>{for(const[k,v]of Object.entries(rows))m[k]={...v,...(m[k]&&m[k].paid!=null?{paid:m[k].paid}:{}),...(m[k]&&m[k].extra!=null?{extra:m[k].extra}:{})}});
+    const ch=[];for(const v of Object.values(rows))if(v.t==='Order'&&v.i){const c=cards.find(c=>!c.sold&&Tax.itemOf(c)===v.i&&!(c.unsold||[]).includes(v.i));if(c)ch.push([c.id,{listed:false,sold:{item:v.i,date:v.d,price:v.s||0,ship:v.h||0,fee:Tax.sum(Object.values(v.f)),ad:0,label:0,est:false}}])}
+    if(ch.length)await db.patch('Mark cards sold on eBay',ch);year=Math.max(...Object.values(rows).map(v=>+v.d.slice(0,4)));taxes();
+    const fresh=Object.keys(rows).filter(k=>!before.has(k)).length,odd=Object.entries(skip).map(([k,n])=>n+' "'+k+'"').join(', ');$('tmsg').textContent=(fresh?fresh+' new lines added.':'Nothing new, that report was already loaded.')+(ch.length?' '+ch.length+(ch.length===1?' card':' cards')+' marked as sold.':'')+(odd?' Not counted, please check these yourself: '+odd+'.':'')}
+  catch(x){$('tmsg').textContent=x.say||x.message||'That file could not be read.'}};
+$('tcf').onsubmit=async e=>{e.preventDefault();const a=money('tca');if(!(a>0)||!$('tcd').value)return void($('tmsg').textContent='Enter the cost as a number, and a date.');if(!ledger)return void($('tmsg').textContent='Your records are still loading. Try again in a moment.');
+  try{const k='cost-'+Date.now(),r={t:'Cost',d:$('tcd').value,kind:$('tck').value,a:Tax.r2(a),n:$('tcn').value.trim()||$('tck').value};ledger=await db.book('Add a cost',m=>{m[k]=r});year=+r.d.slice(0,4);$('tca').value=$('tcn').value='';taxes();$('tmsg').textContent='Cost added.'}catch{$('tmsg').textContent='That was not saved. Try again.'}};
+$('tcsv').onclick=()=>downloads.save({filename:'card-sales-'+year+'.csv',data:'\ufeff'+Tax.sheet(Tax.report(cards,ledger||{},year))});
+
 /* ---- list ---- */
 let show='';
 function draw(){
-  const w=cards.map(c=>[c,worth(c)]),tot=w.reduce((a,[,x])=>a+(x?x.v:0),0),paid=w.filter(([c,x])=>c.paid!=null&&x),cost=paid.reduce((a,[c])=>a+c.paid,0),gain=paid.reduce((a,[c,x])=>a+x.v-c.paid,0),no=w.filter(x=>!x[1]).length,asks=cards.reduce((a,c)=>a+(onEbay(c)&&c.ask||0),0);
+  const mine=cards.filter(c=>!c.sold),gone=cards.length-mine.length,w=mine.map(c=>[c,worth(c)]),tot=w.reduce((a,[,x])=>a+(x?x.v:0),0),paid=w.filter(([c,x])=>c.paid!=null&&x),cost=paid.reduce((a,[c])=>a+c.paid,0),gain=paid.reduce((a,[c,x])=>a+x.v-c.paid,0),no=w.filter(x=>!x[1]).length,asks=cards.reduce((a,c)=>a+(onEbay(c)&&c.ask||0),0);
   $('total').textContent='$'+Math.round(tot).toLocaleString('en-US');
   if(!loaded)return;
-  $('sum').textContent=cards.length?[cards.length+(cards.length===1?' card':' cards'),paid.length?usd(gain,true)+' on '+usd(cost)+' paid':'',no?no+' without a recorded sale price':'',asks?'listed for $'+Math.round(asks).toLocaleString('en-US'):''].filter(Boolean).join(', '):'Your collection, valued from real sales';
-  const n=cards.filter(onEbay).length;$('flt').hidden=!cards.length;$('flt').replaceChildren(...[['','All '+cards.length],['on','On eBay '+n],['off','Not on eBay '+(cards.length-n)]].map(([k,t])=>{const b=el('button',t);b.setAttribute('aria-pressed',show===k);b.onclick=()=>{show=k;draw()};return b}));
+  $('sum').textContent=cards.length?[mine.length+(mine.length===1?' card':' cards'),paid.length?usd(gain,true)+' on '+usd(cost)+' paid':'',no?no+' without a recorded sale price':'',asks?'listed for $'+Math.round(asks).toLocaleString('en-US'):''].filter(Boolean).join(', '):'Your collection, valued from real sales';
+  const n=cards.filter(onEbay).length;$('flt').hidden=!cards.length;$('flt').replaceChildren(...[['','All '+mine.length],['on','On eBay '+n],['off','Not on eBay '+(mine.length-n)],...(gone?[['sold','Sold '+gone]]:[])].map(([k,t])=>{const b=el('button',t);b.setAttribute('aria-pressed',show===k);b.onclick=()=>{show=k;draw()};return b}));
   $('empty').hidden=!!cards.length;$('tools').hidden=!cards.length;$('csv').hidden=!cards.length||!downloads;
   const q=tok($('q').value),by=$('sort').value,val=x=>x[1]?x[1].v:-1,gn=x=>x[1]&&x[0].paid!=null?x[1].v-x[0].paid:-1e9;
-  const rows=w.filter(([c])=>(!show||onEbay(c)===(show==='on'))&&q.every(t=>flat([c.name,c.set,c.number,c.year,c.grader,c.grade,c.variety,c.cert].join(' ')).includes(t)));
+  if(show==='sold'&&!gone)show='';const rows=(show==='sold'?cards.filter(c=>c.sold).map(c=>[c,{v:+c.sold.price||0,why:(c.sold.est?'Estimated sale, ':'Sold ')+c.sold.date}]):w).filter(([c])=>(!show||show==='sold'||onEbay(c)===(show==='on'))&&q.every(t=>flat([c.name,c.set,c.number,c.year,c.grader,c.grade,c.variety,c.cert].join(' ')).includes(t)));
   rows.sort({new:(a,b)=>(b[0].added||'').localeCompare(a[0].added||''),val:(a,b)=>val(b)-val(a),gain:(a,b)=>gn(b)-gn(a),ask:(a,b)=>(b[0].ask??-1)-(a[0].ask??-1),name:(a,b)=>a[0].name.localeCompare(b[0].name),none:(a,b)=>(a[1]?1:0)-(b[1]?1:0)}[by]);
   $('list').replaceChildren(...rows.map(([c,x])=>{
     const li=el('li'),b=el('button',null,'card'),s=el('div',null,'slab '+c.grader+(c.pristine&&c.grader==='CGC'&&c.grade==='10'?' pris':'')),m=el('div'),v=el('div',x?usd(x.v):'No price','val');
     s.append(el('span',c.grader==='Raw'?'Raw':c.grader),el('b',c.grade==='Authentic'?'Auth':c.grade||'\u2013'));
     m.append(el('div',c.name+(c.number?' #'+c.number.replace(/^#/,''):''),'nm'),el('small',[c.year,c.set,c.variety,c.pristine?'Pristine':'',c.lang!=='English'?c.lang:''].filter(Boolean).join(', ')));
-    const hint=!x&&!c.pending&&find(c).length;m.append(el('small',c.pending?c.note||'Waiting for card details':x?x.why:hint?'Possible match, tap to check':c.grader==='Raw'?'Not graded':clean(c).left.length?'Sales found, but they look like other versions':'No recorded sales yet'));const nb=nearby(c),pp=pop(c);if(c.psa)m.append(el('small',psaLine(c)));if(c.cp&&!pp)m.append(el('small',cpLine(c)));if(pp)m.append(el('small',pp.line));if(onEbay(c))m.append(el('span','On eBay'+(c.ask!=null?', '+usd(c.ask):''),'tag'));else if(c.ask!=null)m.append(el('small','Asking '+usd(c.ask)));
+    const hint=!x&&!c.pending&&find(c).length;m.append(el('small',c.pending?c.note||'Waiting for card details':x?x.why:hint?'Possible match, tap to check':c.grader==='Raw'?'Not graded':clean(c).left.length?'Sales found, but they look like other versions':'No recorded sales yet'));const nb=c.sold?[]:nearby(c),pp=c.sold?null:pop(c);if(c.sold){m.append(el('span',c.paid==null?'Add what you paid':'Profit in Sold and taxes','tag'))}if(c.psa)m.append(el('small',psaLine(c)));if(c.cp&&!pp)m.append(el('small',cpLine(c)));if(pp)m.append(el('small',pp.line));if(onEbay(c))m.append(el('span','On eBay'+(c.ask!=null?', '+usd(c.ask):''),'tag'));else if(c.ask!=null&&!c.sold)m.append(el('small','Asking '+usd(c.ask)));
     if(x&&c.paid!=null){const d=x.v-c.paid;v.append(el('small',usd(d,true),d>=0?'up':'down'))}
-    b.append(s,m,v);b.onclick=()=>open(c);const k=el('button',null,'chart');k.setAttribute('aria-label','Price chart for '+c.name);k.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v16h16M8 15l4-5 3 3 5-7"/></svg>';k.onclick=()=>chart(c);li.className='item'+(onEbay(c)?' gold':'');li.append(b,k);const go=jump(c);if(go)li.append(go);if(!onEbay(c)&&!c.pending&&!/ cert \d+$/.test(c.name)){const b=el('button','List this card','jump sell');b.setAttribute('aria-label','List '+c.name+' on eBay');b.onclick=()=>sell(c);li.append(b)}if(nb.length){const t=el('div',null,'gs');t.setAttribute('role','group');t.setAttribute('aria-label','Other grades of '+c.name);t.append(...nb.map(o=>tile(c,o)));li.append(t)}return li}));
+    b.append(s,m,v);b.onclick=()=>open(c);const k=el('button',null,'chart');k.setAttribute('aria-label','Price chart for '+c.name);k.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v16h16M8 15l4-5 3 3 5-7"/></svg>';k.onclick=()=>chart(c);li.className='item'+(onEbay(c)?' gold':'');li.append(b,k);const go=jump(c),acts=el('div',null,'acts2');if(go)acts.append(go);li.append(acts);if(!c.pending){const b=el('button',c.sold?'Edit sale':'Mark as sold','jump sell2');b.setAttribute('aria-label',(c.sold?'Edit sale of ':'Mark as sold: ')+c.name);b.onclick=()=>sold(c);acts.append(b)}if(!c.sold&&!onEbay(c)&&!c.pending&&!/ cert \d+$/.test(c.name)){const b=el('button','List this card','jump sell');b.setAttribute('aria-label','List '+c.name+' on eBay');b.onclick=()=>sell(c);acts.append(b)}if(nb.length){const t=el('div',null,'gs');t.setAttribute('role','group');t.setAttribute('aria-label','Other grades of '+c.name);t.append(...nb.map(o=>tile(c,o)));li.append(t)}return li}));
   if(cards.length&&!rows.length)$('list').append(el('li','No cards to show here.'));
 }
 
@@ -201,7 +242,7 @@ $('cancel').onclick=next;
 $('del').onclick=async()=>{const c=cur,{id,...d}=c;try{await db.doc('cards/'+id).delete();next();say('Removed '+c.name+'.',['Undo',()=>db.doc('cards/'+id).set(d).then(()=>say('Restored '+c.name+'.'),()=>say('Could not restore it.'))])}catch(x){say('That card was not removed. Try again.')}};
 
 /* ---- the owner's public eBay shop, with cert numbers read from each listing's photos ---- */
-let shop=[];
+let shop=[],left=[];
 const bare=s=>String(s||'').replace(/\D/g,'').replace(/^0+/,'');
 /* An exact number is a match. A printed number that is one digit off is only a suggestion. */
 function listing(cert,grader){const n=bare(cert);if(n.length<6)return null;
@@ -210,10 +251,17 @@ function listing(cert,grader){const n=bare(cert);if(n.length<6)return null;
   const m=shop.filter(x=>x.g===grader&&!x.sure.length&&x.read.some(near));return m.length===1?{x:m[0],sure:false}:null}
 const owned=x=>cards.find(c=>c.id==='ebay-'+x.id||(c.url||'').endsWith('/itm/'+x.id));
 const itm=x=>'https://www.ebay.com/itm/'+x.id;
+/* Listings that eBay says sold, or that ended without a sale. */
+let swept=false;
+function sweep(){if(swept||!loaded||!left.length||!db)return;swept=true;const ch=[];let n=0;
+  for(const x of left){const c=cards.find(c=>!c.sold&&onEbay(c)&&Tax.itemOf(c)===x.id&&!(c.unsold||[]).includes(x.id));if(!c)continue;
+    if(x.s==='sold'){n++;ch.push([c.id,{listed:false,sold:{item:x.id,date:x.d,price:x.p,ship:0,fee:Tax.estimate(x.p,0),ad:0,label:0,est:true}}])}else ch.push([c.id,{listed:false,skip:x.id,unsold:[...(c.unsold||[]),x.id]}])}
+  if(ch.length)db.patch('Update sold and ended listings',ch).then(()=>say(n?(n===1?'1 card sold on eBay.':n+' cards sold on eBay.')+' Check the price and add what you paid.':'A listing that ended was updated.',n?['Show',()=>{show='sold';draw()}]:null),()=>{swept=false})}
+
 /* Cards listed on eBay after they were added get flagged the next time the page opens. */
 let synced=false;
 function sync(){if(synced||!loaded||!shop.length||!db)return;synced=true;const ch=[],twins=[];
-  for(const c of cards){if(!c.cert)continue;const m=listing(c.cert,c.grader),e=m&&m.sure&&m.x.g===c.grader&&owned(m.x);
+  for(const c of cards){if(!c.cert||c.sold)continue;const m=listing(c.cert,c.grader),e=m&&m.sure&&m.x.g===c.grader&&owned(m.x);
     /* The same slab was scanned before its listing was known: keep one card. */
     if(e&&e.id!==c.id&&c.id.startsWith('cert-')&&(!e.cert||bare(e.cert)===bare(c.cert))){twins.push([c.id,e.id]);continue}
     if(onEbay(c)&&(link(c)||!c.listed))continue;if(m&&m.sure&&m.x.g===c.grader&&m.x.id!==c.skip&&!owned(m.x))ch.push([c.id,{listed:true,url:itm(m.x),...(c.ask==null&&m.x.p?{ask:m.x.p}:{})}])}
@@ -320,7 +368,7 @@ $('cc').onclick=()=>$('cd').close();const ro=new ResizeObserver(()=>plot());ro.o
 
 $('hand').onclick=()=>open(null);$('q').oninput=draw;$('sort').onchange=draw;
 $('csv').onclick=async()=>{const h=['Name','Number','Set','Year','Version','Language','Grader','Grade','Pristine','Cert','Paid','Value','Value from','Asking price','On eBay','Listing'],q=v=>{v=String(v??'');if(/^[=+\-@]/.test(v))v="'"+v;return'"'+v.replace(/"/g,'""')+'"'};
-  const rows=cards.map(c=>{const x=worth(c);return[c.name,c.number,c.set,c.year,c.variety,c.lang,c.grader,c.grade,c.pristine?'Yes':'',c.cert,c.paid,x&&x.v,x&&x.why,c.ask,onEbay(c)?'Yes':'',link(c)].map(q).join(',')});
+  const rows=cards.filter(c=>!c.sold).map(c=>{const x=worth(c);return[c.name,c.number,c.set,c.year,c.variety,c.lang,c.grader,c.grade,c.pristine?'Yes':'',c.cert,c.paid,x&&x.v,x&&x.why,c.ask,onEbay(c)?'Yes':'',link(c)].map(q).join(',')});
   try{await downloads.save({filename:'graded-cards.csv',data:h.map(q).join(',')+'\n'+rows.join('\n')})}catch(e){say('The spreadsheet was not saved.')}};
 
 /* ---- start, once the lock is open ---- */
@@ -328,7 +376,8 @@ catchCards();addEventListener('hashchange',catchCards);
 $('lockBtn').onclick=()=>Lock.lock();
 Lock.ready.then(store=>{
   db=store;downloads={save:async f=>{const u=URL.createObjectURL(new Blob([f.data],{type:'text/csv'})),a=el('a');a.href=u;a.download=f.filename;a.click();setTimeout(()=>URL.revokeObjectURL(u),5000)}};
-  store.watch(m=>{loaded=true;cards=Object.entries(m).map(([id,d])=>({...d,id}));for(const c of cards)if(c.pop&&!(extra.get(c.id)||{}).pop)extra.set(c.id,{...extra.get(c.id),pop:c.pop});draw();plot();sync();receive()},e=>{if(!loaded)$('sum').textContent='Your cards could not be loaded. '+(e.say||'Reload to try again.');else say(e.say||'')});
+  store.watch(m=>{loaded=true;cards=Object.entries(m).map(([id,d])=>({...d,id}));for(const c of cards)if(c.pop&&!(extra.get(c.id)||{}).pop)extra.set(c.id,{...extra.get(c.id),pop:c.pop});draw();plot();sweep();sync();receive();if($('tx').open)taxes()},e=>{if(!loaded)$('sum').textContent='Your cards could not be loaded. '+(e.say||'Reload to try again.');else say(e.say||'')});
+  fetch('../listings.json',{cache:'no-cache'}).then(r=>r.ok?r.json():{}).then(a=>{left=a.out||[];sweep()}).catch(()=>{});
   fetch('../shop.json',{cache:'no-cache'}).then(r=>r.ok?r.json():[]).then(a=>{shop=a;sync()}).catch(()=>{}).then(()=>{settled=true;receive()});
   store.prices().then(a=>{a=a.filter(p=>{if(p.x)extra.set(p.x,{...extra.get(p.x),...p});return !p.x});prices=a.filter(p=>!p.c);a.forEach(p=>{if(p.c){byCard.set(p.c,p);return}prep(p);const k=key(p),o=byKey.get(k);if(!o||p.n>o.n)byKey.set(k,p)});
     const d=a.reduce((m,p)=>p.d>m?p.d:m,'');$('src').textContent='Prices come from '+a.reduce((n,p)=>n+p.n,0).toLocaleString()+' real sales on Collector Crypt, Fanatics Collect and eBay, up to '+d+'. Typical value is the middle sale price, and one or two sales is only a rough guide.';draw()}).catch(()=>{$('src').textContent='The price list did not load. Reload the page to try again.'});

@@ -58,6 +58,8 @@ label{display:block;font-weight:500;font-size:.9375rem}label input,label select{
 .pick{display:flex;gap:10px;padding:12px 0;border-bottom:1px solid var(--line);align-items:start}.pick input{width:20px;min-height:20px;margin:3px 0 0;flex:none}
 .pick>span{flex:1;overflow-wrap:anywhere;font-weight:400}.pick b{white-space:nowrap}
 button.jump{background:none;border:0;padding:0;font-size:inherit;cursor:pointer}#sp{margin:18px 0}#sp b,#sp span{display:block}#sp b{font-size:1.15rem}
+.acts2{grid-column:1/-1;margin:-8px 0 2px 72px;display:flex;flex-wrap:wrap;gap:0 20px}.acts2 .jump{margin:0}
+.thead{display:grid;grid-template-columns:1fr 110px;align-items:center;gap:12px}#ts{margin:14px 0}#ts div{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--line)}#ts b{font-variant-numeric:tabular-nums}#tw p{margin:10px 0 0}#tl{margin:16px 0}#tl .pick{padding:0}.trow{width:100%;justify-content:space-between;gap:12px;background:none;border-radius:0;padding:12px 0;text-align:start}.trow:disabled{opacity:1}.trow>span{min-width:0}.trow>span .nm{display:block}.trow small{font-weight:400}fieldset{border:0;padding:0;margin:0;min-width:0}details{border-top:1px solid var(--line)}summary{min-height:48px;display:flex;align-items:center;font-weight:600;cursor:pointer}summary:after{content:"+";margin-inline-start:auto;font-size:1.4rem}details[open] summary:after{content:"\2212"}details p{margin:0 0 14px}#tmsg{margin:12px 0}#tmsg button{margin-inline-start:10px}
 .sale{flex-wrap:wrap}.sale>span{flex:1 1 60%}.sale span span,.sale small,.sale a{display:block}.sale a{padding:10px 0;width:max-content;max-width:100%}.sale button{min-height:44px}.note{list-style:none;padding:12px 0;font-weight:600}
 .warn{color:var(--down)}
 .row{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}.row .main{flex:1}
@@ -109,6 +111,7 @@ body.locked>:not(#lock){display:none!important}
 <a class="btn second" id="ai" href="https://claude.ai/artifact/Xd52rcZNun5eH5wcmsyRPz" target="_blank" rel="noopener">Scan with Claude</a>
 <button class="second" id="byCert">Add by cert number</button>
 <button class="second" id="hand">Type it in</button>
+<button class="second" id="taxBtn">Sold and taxes</button>
 <button class="second" id="lockBtn">Lock</button>
 </div></div></header>
 <div id="status" role="status" hidden></div>
@@ -153,6 +156,18 @@ body.locked>:not(#lock){display:none!important}
 <div class="row"><button type="button" class="main" id="sc">Copy title</button><a class="btn" href="https://www.ebay.com/sl/sell" target="_blank" rel="noopener">Open eBay</a></div>
 <div id="sp"></div><label>Your price<input id="sa" inputmode="decimal"></label><p id="se" class="down" role="alert" style="margin:0"></p>
 <div class="row"><button class="main" id="sm2">Mark as listed</button><button type="button" id="sq">Close</button></div></form></dialog>
+<dialog id="tx"><div class="thead"><h2 tabindex="-1" autofocus style="outline:0;box-shadow:none">Sold and taxes</h2><select id="ty" aria-label="Year"></select></div>
+<div class="big" id="tp" style="font-size:3rem"></div><small id="tpl"></small><div id="tw" class="warn" hidden></div><div id="ts"></div>
+<div class="row"><label class="btn main">Load eBay report<input type="file" id="trep" accept=".csv,text/csv" multiple></label><button type="button" id="tcsv">Download tax report</button></div>
+<p id="tmsg" role="status"></p>
+<details><summary>How to get the eBay report</summary><p>On ebay.com, open Seller Hub, then Payments, then Reports. Create a Transaction report for the dates you want and download the CSV file. It has every fee eBay took. Loading the same dates twice is fine. Buyer names and addresses are not saved.</p></details>
+<details><summary>Add another cost</summary><form id="tcf"><div class="grid"><label>Type<select id="tck"><option>Supplies</option><option>Shipping label</option><option>Grading</option><option>Shipping to graders</option><option>Insurance</option><option>Other costs</option></select></label><label>Amount<input id="tca" inputmode="decimal"></label><label>Date<input id="tcd" type="date"></label><label>Note<input id="tcn" maxlength="80"></label></div><button>Add cost</button></form></details>
+<ul id="tl"></ul><small>This is a record for you or your tax preparer, not tax advice.</small>
+<div class="row"><button type="button" id="tq">Close</button></div></dialog>
+<dialog id="so"><form id="of"><h2 id="oh" tabindex="-1" autofocus style="outline:0;box-shadow:none"></h2><small id="oact"></small>
+<fieldset id="ofs"><div class="grid"><label>Sale price<input id="oprice" inputmode="decimal"></label><label>Date sold<input id="odate" type="date"></label><label>Shipping buyer paid<input id="oship" inputmode="decimal"></label><label>Selling fee<input id="ofee" inputmode="decimal"></label><label>Advertising fee<input id="oad" inputmode="decimal"></label><label>Shipping label<input id="olabel" inputmode="decimal"></label></div></fieldset>
+<div class="grid"><label>What you paid<input id="opaid" inputmode="decimal"></label><label>Grading, other costs<input id="oextra" inputmode="decimal"></label></div>
+<p id="oerr" class="down" role="alert" style="margin:0"></p><div class="row"><button class="main" id="osave">Save sale</button><button type="button" id="ox">Cancel</button><button type="button" id="oun" hidden>Not sold</button></div></form></dialog>
 <dialog id="cd"><h2 id="ct"></h2><small id="cu"></small><div id="cg2" role="group" aria-label="Grade"></div><div class="big" id="cv" style="font-size:3rem"></div><small id="cw"></small>
 <div class="seg" role="group" aria-label="Time range"><button type="button" data-d="30">30 days</button><button type="button" data-d="90">90 days</button><button type="button" data-d="366">1 year</button></div>
 <div class="key" id="ck"></div><div id="cr" role="status"></div><svg id="plot" role="img" tabindex="0" aria-label="Sale prices over time. Use the left and right arrow keys to hear each sale."></svg><div id="gow" hidden><div class="nm">Look up more sales</div><div class="acts" id="go" style="margin-top:8px"></div></div><div id="cn2"></div><div id="cp"></div>
@@ -160,5 +175,6 @@ body.locked>:not(#lock){display:none!important}
 <ul id="ll"></ul><div class="row"><button class="main" type="button" id="cc">Close</button></div></dialog>
 <script src="lock.js"></script>
 <script src="scan.js"></script>
+<script src="tax.js"></script>
 <script src="app.js"></script>
 </body></html>

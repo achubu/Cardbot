@@ -83,7 +83,22 @@ jobs:
         env:
           EBAY_CLIENT_ID: ${{ secrets.EBAY_CLIENT_ID }}
           EBAY_CLIENT_SECRET: ${{ secrets.EBAY_CLIENT_SECRET }}
-        run: python3 shop.py site/shop.json
+        run: |
+          # The memory of past listings has its own branch, so a failed run never loses it.
+          code=0
+          git ls-remote --exit-code --heads origin shop-data > /dev/null || code=$?
+          if [ "$code" = 0 ]; then
+            git fetch -q --depth=1 origin shop-data
+            git show FETCH_HEAD:listings.json > site/listings.json
+          elif [ "$code" = 2 ]; then
+            echo '{}' > site/listings.json
+          else
+            exit "$code"
+          fi
+          python3 shop.py site/shop.json site/listings.json
+          blob=$(git hash-object -w site/listings.json)
+          tree=$(printf '100644 blob %s\tlistings.json\n' "$blob" | git mktree)
+          git push -q --force origin "$(git commit-tree "$tree" -m 'Shop listings'):refs/heads/shop-data"
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site

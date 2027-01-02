@@ -33,7 +33,14 @@ const refresh=()=>{if(token&&!document.hidden)chain=chain.then(async()=>show((aw
 function save(message,change){const p=chain.then(async()=>{for(let n=0;;n++){const{sha,map}=await pull();change(map);
     try{await api('/contents/cards.json',{method:'PUT',body:JSON.stringify({message,sha,content:b64(enc.encode(pack(map)))})});return show(map)}
     catch(e){if(n>3||e.status!==409)throw e;await new Promise(r=>setTimeout(r,400*(n+1)))}}});chain=p.catch(()=>{});return p}
+/* ledger.json: eBay's own transactions and other costs, for the tax report. */
+async function pullLedger(){let f;try{f=await(await api('/contents/ledger.json')).json()}catch(e){if(e.status===404)return{map:{}};throw e}
+  const t=f.content?dec.decode(un(f.content.replace(/\s/g,''))):await(await api('/contents/ledger.json',{headers:{Accept:'application/vnd.github.raw+json'}})).text();return{sha:f.sha,map:JSON.parse(t)}}
+function book(message,change){const p=chain.then(async()=>{for(let n=0;;n++){const{sha,map}=await pullLedger();change(map);
+    try{await api('/contents/ledger.json',{method:'PUT',body:JSON.stringify({message,...(sha?{sha}:{}),content:b64(enc.encode(pack(map)))})});return map}
+    catch(e){if(n>3||e.status!==409&&e.status!==422)throw e;await new Promise(r=>setTimeout(r,400*(n+1)))}}});chain=p.catch(()=>{});return p}
 const store={
+  ledger:async()=>(await pullLedger()).map,book,
   watch(f,g){tell=f;oops=g;refresh()},
   add:list=>save('Add cards [lookup]',m=>{for(const[id,d]of list)m[id]??=d}),
   fill:list=>save('Add scanned cards',m=>{for(const[id,d]of list){m[id]={...m[id],...d};delete m[id].pending;delete m[id].note}}),

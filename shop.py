@@ -4,7 +4,11 @@ The inventory page uses the result (site/shop.json) to tell whether a scanned sl
 already listed. Sellers do not always type the cert number, so it is also read from the
 listing's photos: first the QR code or barcode, then the printed number. Each listing's
 photos are only read once. It uses eBay's official Browse API and never changes a listing.
+
+It also remembers every listing in the shop (site/listings.json). When one is gone, it asks
+eBay whether it sold, so the inventory page can mark the card as sold.
 """
+import datetime
 import importlib
 import io
 import json
@@ -15,6 +19,7 @@ import subprocess
 import sys
 import urllib.parse
 import urllib.request
+import zoneinfo
 
 import ebay
 from bot import Api, ApiError
@@ -23,12 +28,14 @@ SHOP = "achu-bay"
 CATEGORIES = ("2536", "212", "183050", "1")   # card games, sports cards, other cards, collectibles
 ITEM_URL = "https://api.ebay.com/buy/browse/v1/item/"
 LIVE = "https://achubu.github.io/Cardbot/shop.json"
+LEGACY = ITEM_URL + "get_item_by_legacy_id?legacy_item_id="
+EASTERN = zoneinfo.ZoneInfo("America/New_York")
 SIZES = {"PSA": (7, 8, 9), "CGC": (10, 13), "BGS": (8, 9, 10), "SGC": (7, 8)}
 READER = 2   # raise this to read every photo again after changing how they are read
 
 
-def listings(get):
-    """Every active graded listing in the shop, by eBay item number."""
+def listings(get, graded=True):
+    """Every active listing in the shop by eBay item number, or only the graded ones."""
     out = {}
     for category in CATEGORIES:
         offset = 0
@@ -40,7 +47,7 @@ def listings(get):
                 raise ApiError("unexpected answer from eBay")
             rows = d.get("itemSummaries") or []
             for x in rows:
-                if x.get("conditionId") == ebay.GRADED and x["seller"]["username"] == SHOP:
+                if (x.get("conditionId") == ebay.GRADED or not graded) and x["seller"]["username"] == SHOP:
                     out[x["itemId"].split("|")[1]] = x
             offset += 200
             if offset >= d["total"] or not rows:
@@ -109,6 +116,38 @@ def certs(item, load=photo, read=read_photo):
             "sure": sorted(codes | ({typed} if typed else set())), "read": sorted(printed - codes)}
 
 
+def follow(get, active, past, now, log=print):
+    """Update the memory {"active": {id: [title, price]}, "out": [listings that left]}.
+    Only eBay's own answer that a copy sold counts as sold."""
+    memory, out = dict(past.get("active") or {}), list(past.get("out") or [])
+    day = now.astimezone(EASTERN).date().isoformat()
+    for number in [n for n in memory if n not in active]:
+        try:
+            d = get(LEGACY + number)
+        except ApiError as e:
+            log(f"  {number}: will ask again, {type(e).__name__}")
+            continue
+        stock = ((d or {}).get("estimatedAvailabilities") or [{}])[0]
+        if not d or (d.get("seller") or {}).get("username") != SHOP:
+            continue    # no answer yet: ask again next time
+        sold, end = int(stock.get("estimatedSoldQuantity") or 0), d.get("itemEndDate")
+        over = end and datetime.datetime.fromisoformat(end.replace("Z", "+00:00")) <= now
+        if stock.get("estimatedAvailabilityStatus") != "OUT_OF_STOCK" and not over:
+            continue    # still for sale, the search just missed it
+        when = datetime.datetime.fromisoformat(end.replace("Z", "+00:00")).astimezone(
+            EASTERN).date().isoformat() if over else day
+        price = d.get("price") or d.get("currentBidPrice") or {}
+        out.append({"id": number, "s": "sold" if sold else "ended", "d": when,
+                    "p": float(price.get("value") or memory[number][1])})
+        del memory[number]
+    for number, x in active.items():
+        price = x.get("price") or x.get("currentBidPrice") or {}
+        memory[number] = [x.get("title") or "", float(price.get("value") or 0)]
+    oldest = (now - datetime.timedelta(days=500)).date().isoformat()
+    log(f"eBay shop: {len(active)} listings, {len(out) - len(past.get('out') or [])} newly sold or ended")
+    return {"active": memory, "out": [x for x in out if x["d"] > oldest]}
+
+
 def build(get, before, look=certs, ready=lambda: None, log=print):
     known, rows, new = {x["id"]: x for x in before}, [], 0
     for number, x in listings(get).items():
@@ -140,7 +179,7 @@ def install():
     importlib.invalidate_caches()
 
 
-def main(path):
+def main(path, memory=None):
     try:
         with urllib.request.urlopen(LIVE, timeout=30) as r:
             before = json.load(r)
@@ -154,7 +193,14 @@ def main(path):
             raise ApiError("the eBay keys are missing")
         head = {"Authorization": "Bearer " + ebay.login(api.send, *app),
                 "X-EBAY-C-MARKETPLACE-ID": "EBAY_US"}
-        rows = build(lambda url: api.send(url, "eBay shop", headers=head), before, ready=install)
+        get = lambda url: api.send(url, "eBay shop", headers=head)
+        if memory:
+            with open(memory) as f:
+                past = json.load(f)
+            past = follow(get, listings(get, False), past, datetime.datetime.now(datetime.timezone.utc))
+            with open(memory, "w") as f:
+                json.dump(past, f, ensure_ascii=False, separators=(",", ":"))
+        rows = build(get, before, ready=install)
     except Exception as e:   # the inventory page must still go out
         print(f"eBay shop: kept the last list, {type(e).__name__}: {e}")
     if rows:
@@ -163,4 +209,4 @@ def main(path):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])
