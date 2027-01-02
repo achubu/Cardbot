@@ -82,7 +82,7 @@ const nice=t=>t.replace(/\b[a-z]/g,m=>m.toUpperCase()).replace(/\b(Gx|Ex|Vmax|Vs
 /* Middle of the 5 latest sales, so an old spike does not hide where prices are now. */
 const recent=a=>mid([...a].sort((x,y)=>x.d-y.d).slice(-5).map(p=>p.v));
 const nearOf=c=>{const no=new Set(c.not||[]),by=new Map();for(const r of(extra.get(c.id)||{}).near||c.near||[])if(!(r[4]&&no.has(r[4])))by.set(r[3],[...(by.get(r[3])||[]),r]);return[...by.values()].flatMap(a=>level(a))};
-const nearby=c=>{const m=new Map();for(const[d,v,,g]of nearOf(c)){const o=m.get(g)||{g,p:[],d:0};o.p.push([d,v]);o.d=Math.max(o.d,d);m.set(g,o)}const n=o=>parseFloat(o.g.split(' ')[1])+(/Pristine/.test(o.g)?.1:0);return[...m.values()].map(o=>({...o,v:recent(o.p.map(([d,v])=>({d,v}))),all:mid(o.p.map(x=>x[1])),n:o.p.length})).sort((a,b)=>n(a)-n(b)||a.g.localeCompare(b.g))};
+const nearby=c=>{const m=new Map();for(const[d,v,,g]of nearOf(c)){const o=m.get(g)||{g,p:[],d:0};o.p.push([d,v]);o.d=Math.max(o.d,d);m.set(g,o)}const n=o=>parseFloat(o.g.split(' ')[1])+(/Pristine/.test(o.g)?.1:0);return[...m.values()].map(o=>({...o,v:recent(o.p.map(([d,v])=>({d,v}))),all:o.p.map(x=>x[1]).sort((x,y)=>x-y)[(o.p.length-1)>>1],n:o.p.length})).sort((a,b)=>n(a)-n(b)||a.g.localeCompare(b.g))};
 const nearPts=(c,g)=>(nearOf(c)).filter(h=>!g||h[3]===g).map(h=>({d:h[0],v:h[1],s:h[2],g:h[3],id:h[4],t:h[5]})).sort((a,b)=>a.d-b.d);
 /* The trend: sales are grouped into equal stretches of time, and the line joins each
    group's middle price, so one odd sale does not bend it. */
