@@ -89,7 +89,8 @@ class EbayScan:
         for (name, grader, grade, _), (title, sales) in cards.items():
             value = self.w.middle(sales)
             if value:
-                out.setdefault((name, grader, grade), []).append((title, value, len(sales)))
+                out.setdefault((name, grader, grade), []).append(
+                    (title, value, len(sales), self.w.lowest(sales)))
         return out
 
     # ----------------------------------------------------------- eBay listings
@@ -145,8 +146,9 @@ class EbayScan:
                         continue
                     matched += 1
                     # If several cards fit, trust only the cheapest.
-                    title, value, n = min(fits, key=lambda c: c[1])
-                    if x["id"] not in sent and w.good(x["cost"], value):
+                    title, value, n, low = min(fits, key=lambda c: c[1])
+                    if (x["id"] not in sent and w.good(x["cost"], value)
+                            and not w.sold_lately(x["cost"], low)):
                         deals.append({**x, "card": title, "grader": grader, "grade": grade,
                                       "site_grade": grade, "watch": watch["name"],
                                       "value": value, "n": n})
@@ -158,23 +160,22 @@ class EbayScan:
         checks, keep = min(s["lookups_per_scan"], w.allowance("calls")), []
         known = w.state["ebay_worth"] = {
             k: v for k, v in w.state["ebay_worth"].items()
-            if v[2] > now - w.s["value_days"] * 86400}
+            if len(v) > 3 and v[2] > now - w.s["fresh_days" if v[0] else "retry_days"] * 86400}
         for d in deals:
             d["note"] = f"Fanatics about ${d['value']:,.0f} from {d['n']} sales"
             card = w.card_id({**d, "title": d["card"]})
             if card not in known and checks > 0:
                 checks -= 1
                 try:
-                    known[card] = [*w.ebay_value({**d, "title": d["card"]}), now]
+                    value, n, low = w.ebay_value({**d, "title": d["card"]})
+                    known[card] = [value, n, now, low]
                 except ApiError as e:
                     w.log(f"  a price check failed: {e}")
-            if card in known:
-                value, n, _ = known[card]
-                d["note"] += (f", eBay about ${value:,.0f} from {n} sales" if value
-                              else ", too few eBay sales to compare")
-                d["value"] = min(d["value"], value or d["value"])
-            else:
-                d["note"] += ", eBay sales not checked"
+            value, n, _, low = known.get(card) or (None, 0, 0, None)
+            if not value or w.sold_lately(d["cost"], low):
+                continue  # no real eBay sales to back it up, or one just sold for as little
+            d["note"] += f", eBay about ${value:,.0f} from {n} sale{'s' * (n != 1)}"
+            d["value"] = min(d["value"], value)
             if (w.good(d["cost"], d["value"]) and len(keep) < s["alerts_per_scan"]
                     and w.survives({**d, "title": d["card"]}, d["cost"], d["value"])):
                 keep.append(d)

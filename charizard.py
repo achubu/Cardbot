@@ -49,6 +49,10 @@ SETTINGS = {
     "buyer_premium": 0.20,    # paid on top of the winning bid in Fanatics auctions
     "scan_hours": [8, 20],    # two scans a day, from these Eastern hours
     "value_days": 14,         # look a card's value up again after this
+    "fresh_days": 1,          # but never alert on a value older than this
+    "retry_days": 5,          # look again for a card with no eBay sales after this
+    "low_days": 21,           # no deal if a copy sold this recently for about
+    "low_margin": 1.15,       # the same price, or up to this much more
     "alerts_per_scan": 10,
     "sale_checks_per_scan": 30,  # most Fanatics past-sale lookups in one scan
     "lookups_per_scan": 6,    # most eBay lookups in one scan
@@ -135,7 +139,8 @@ def card_code(title):
 
 def name_word(title):
     """The word just before the card number, usually the character."""
-    before = re.findall(r"[a-z]+", title.split("#")[0].lower())
+    before = [w for w in re.findall(r"[a-z]+", title.split("#")[0].lower())
+              if w not in ("sr", "scr", "sec", "lr", "r", "uc", "c", "l", "sp", "ur", "rare")]
     return before[-1] if before else ""
 
 
@@ -149,12 +154,36 @@ def game_search(watch, title):
     return " ".join(w for w in words + [code] if w)
 
 
+def reprint(title):
+    """One Piece's Premium Booster (PRB) reprints cards under their old numbers."""
+    return bool(re.search(r"premium booster|\b(prb|rpb)[- ]?\d|\bthe best\b", str(title).lower()))
+
+
+def set_words(watch, title):
+    """Words of the set name, which sellers and PSA put in front of the character."""
+    skip = PLAIN | SPECIAL | GAME_SPECIAL | CONDITION | set(watch["need"]) | {
+        "dragon", "ball", "super", "league", "legends", "booster", "starter", "monkey", "art", name_word(title)}
+    words = re.findall(r"[a-z]+", title.split("#")[0].lower().replace("'s", ""))
+    return [w for w in dict.fromkeys(words) if len(w) > 3 and w not in skip]
+
+
 def same_game_card(watch, ours, theirs):
     a, b, code = tokens(ours), tokens(theirs), card_code(ours)
-    if not code or not set(watch["need"]) <= b or (a & GAME_SPECIAL) != (b & GAME_SPECIAL):
+    if (not code or not set(watch["need"]) <= b or (a & GAME_SPECIAL) != (b & GAME_SPECIAL)
+            or reprint(ours) != reprint(theirs)):
         return False
     if "-" in code:
-        return re.sub(r"\W", "", code) in re.sub(r"\W", "", theirs.lower())
+        if re.sub(r"\W", "", code) in re.sub(r"\W", "", theirs.lower()):
+            return True
+        # PSA's own wording has no full code: "OP05-AWAKENING OF THE NEW ERA #119".
+        start, _, number = code.rpartition("-")
+        t = theirs.lower()
+        if not re.search(rf"(?<![\w-])#?\s?0*{re.escape(number.lstrip('0'))}(?![\w/-])", t) or (
+                name_word(ours) not in b):
+            return False
+        sets = set(re.findall(r"\b(?:op|eb|st|fb|sb|gd)\d\d\b", t))
+        words = set_words(watch, ours)
+        return start in sets if sets else bool(words) and len(set(words) & b) * 2 >= len(words)
     return code in {w.lstrip("0") for w in b} and (
         not name_word(ours) or name_word(ours) in b)
 
@@ -307,6 +336,24 @@ class Watcher:
             return search_text(x["title"]), lambda t: same_card(x["title"], t)
         return game_search(watch, x["title"]), lambda t: same_game_card(watch, x["title"], t)
 
+    def ebay_searches(self, x):
+        """Searches to try on eBay. Many sellers write only the end of the card number,
+        so the set name and that come first, then the whole number."""
+        query, _ = self.matching(x)
+        watch, code = next(w for w in WATCHES if w["name"] == x["watch"]), card_code(x["title"])
+        if query and watch["need"] != ["charizard"] and "-" in code:
+            words, name = set_words(watch, x["title"]), name_word(x["title"])
+            if words:
+                return [" ".join(dict.fromkeys(w for w in (
+                    *watch["need"], name, code.rpartition("-")[2], words[0]) if w)), query]
+        return [query] if query else []
+
+    def lowest(self, sales):
+        """The lowest recent sale, leaving out junk far below the rest."""
+        recent = [p for t, p in sales if t > self.now() - self.s["low_days"] * 86400]
+        mid = statistics.median(p for _, p in sales) if len(sales) >= 4 else 0
+        return min((p for p in recent if p >= .3 * mid), default=None)
+
     def middle(self, sales):
         """A careful typical price from (date, price) pairs, or None if too few."""
         prices = [p for _, p in sorted(sales, reverse=True)]
@@ -336,20 +383,34 @@ class Watcher:
                 sales.append((sold, price * (1 + self.s["buyer_premium"] * auction)))
         self.state["worth"][self.card_id(x)] = {
             "ts": self.now(), "fanatics": self.middle(sales), "fanatics_n": len(sales),
+            "low": self.lowest(sales),
             "ebay": None, "ebay_n": None}
 
     def ebay_value(self, x):
-        """(typical eBay sale price or None, number of matching sales)."""
-        query, same = self.matching(x)
-        items = self.call("calls", SALES_API, q=query, grader=x["grader"],
-                          grade=x["grade"], days=90) if query else []
-        sales = [(str(i.get("last_sold") or ""), money(i.get("price"))) for i in items
-                 if money(i.get("price")) and same(str(i.get("title") or ""))]
-        return self.middle(sales), len(sales)
+        """(typical eBay sale price or None, number of matching sales, lowest recent one)."""
+        _, same = self.matching(x)
+        sales = {}
+        for query in self.ebay_searches(x):
+            for i in self.call("calls", SALES_API, q=query, grader=x["grader"], grade=x["grade"], days=90):
+                price, title = money(i.get("price")), str(i.get("title") or "")
+                if price and same(title):
+                    try:
+                        when = datetime.datetime.fromisoformat(
+                            str(i.get("last_sold"))[:10]).replace(tzinfo=datetime.timezone.utc).timestamp()
+                    except ValueError:
+                        when = 0.0
+                    sales[str(i.get("item_id") or len(sales))] = (when, price)
+            if len(sales) >= 2:
+                break
+        rows = list(sales.values())
+        # Even one or two real sales say more than none.
+        value = self.middle(rows) or (round(statistics.median(p for _, p in rows), 2) if rows else None)
+        return value, len(rows), self.lowest(rows)
 
     def check_ebay(self, x):
         v = self.state["worth"][self.card_id(x)]
-        v["ebay"], v["ebay_n"] = self.ebay_value(x)
+        v["ebay"], v["ebay_n"], low = self.ebay_value(x)
+        v["low"] = min((p for p in (v.get("low"), low) if p), default=None)
 
     # ------------------------------------------------------------------- deals
     def cheap(self, x):
@@ -391,20 +452,24 @@ class Watcher:
         return (price <= (1 - self.s["discount"]) * value
                 and value - price >= self.s["min_saving"])
 
-    def verdict(self, x):
-        """(value, note) if this is a great buy, else None."""
+    def sold_lately(self, price, low):
+        """True if a copy just sold for about this price, so it is no bargain."""
+        return bool(low) and low <= price * self.s["low_margin"]
+
+    def verdict(self, x, sure=True):
+        """(value, note) if this is a great buy, else None. Only a value that real eBay
+        sales back up counts as sure."""
         v = self.known(x)
         values = [v[k] for k in ("fanatics", "ebay") if v[k]] if v else []
         if not values:
             return None
         value = min(values)  # both must agree that it is cheap
-        if not self.good(x["price"], value):
+        if not self.good(x["price"], value) or self.sold_lately(x["price"], v.get("low")):
+            return None
+        if sure and not v["ebay"]:
             return None
         note = [f"{name} about ${v[k]:,.0f} from {v[k + '_n']} sales"
                 for k, name in (("fanatics", "Fanatics"), ("ebay", "eBay")) if v[k]]
-        if not v["ebay"]:
-            note.append("too few eBay sales to compare" if v["ebay_n"] is not None
-                        else "eBay not checked")
         return value, ", ".join(note)
 
     def scan(self):
@@ -452,7 +517,16 @@ class Watcher:
 
         check("credits", self.check_fanatics, cheap)
         # eBay is the scarcer one: confirm likely deals, then cards Fanatics lacks.
-        hits = [x for x in found.values() if self.verdict(x)]
+        hits = [x for x in found.values() if self.verdict(x, False)]
+        # Prices move, so look again before an alert if the value is not from today.
+        for x in hits:
+            sent, v = self.state["sent"].get(x["id"]), self.known(x)
+            if v and v["ts"] < now - s["retry_days" if v["ebay_n"] is not None and not v["ebay"]
+                                       else "fresh_days"] * 86400 and not (
+                    sent and x["price"] >= sent["price"] * 0.95):
+                del self.state["worth"][self.card_id(x)]
+        check("credits", self.check_fanatics, hits)
+        hits = [x for x in hits if self.verdict(x, False)]
         gaps = [x for x in cheap if self.known(x) and not self.known(x)["fanatics"]
                 and x["sure"] >= 3]
         check("calls", self.check_ebay, hits + gaps)
