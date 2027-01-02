@@ -57,6 +57,7 @@ label{display:block;font-weight:500;font-size:.9375rem}label input,label select{
 .check{display:flex;align-items:center;gap:10px;min-height:44px}.check input{width:22px;min-height:22px;margin:0}
 .pick{display:flex;gap:10px;padding:12px 0;border-bottom:1px solid var(--line);align-items:start}.pick input{width:20px;min-height:20px;margin:3px 0 0;flex:none}
 .pick>span{flex:1;overflow-wrap:anywhere;font-weight:400}.pick b{white-space:nowrap}
+button.jump{background:none;border:0;padding:0;font-size:inherit;cursor:pointer}#sp{margin:18px 0}#sp b,#sp span{display:block}#sp b{font-size:1.15rem}
 .sale{flex-wrap:wrap}.sale>span{flex:1 1 60%}.sale span span,.sale small,.sale a{display:block}.sale a{padding:10px 0;width:max-content;max-width:100%}.sale button{min-height:44px}.note{list-style:none;padding:12px 0;font-weight:600}
 .warn{color:var(--down)}
 .row{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}.row .main{flex:1}
@@ -148,6 +149,10 @@ body.locked>:not(#lock){display:none!important}
 <div class="row"><button class="main" id="cs">Add to inventory</button><button type="button" id="cx">Cancel</button></div></form></dialog>
 <dialog id="sd"><h2>Scan a slab</h2><p id="sm" role="status" style="margin:0"></p><div id="cam"><video id="vid" playsinline muted></video></div>
 <div class="row"><button class="main" type="button" id="sr">Read printed number</button><label class="btn">Choose photos<input type="file" id="pick" accept="image/*" multiple></label><button type="button" id="sx">Close</button></div></dialog>
+<dialog id="sl"><form id="sf"><h2 id="sh" tabindex="-1" autofocus style="outline:0;box-shadow:none"></h2><label>eBay title<textarea id="st" style="min-height:84px"></textarea></label><small id="sn" aria-live="polite"></small>
+<div class="row"><button type="button" class="main" id="sc">Copy title</button><a class="btn" href="https://www.ebay.com/sl/sell" target="_blank" rel="noopener">Open eBay</a></div>
+<div id="sp"></div><label>Your price<input id="sa" inputmode="decimal"></label><p id="se" class="down" role="alert" style="margin:0"></p>
+<div class="row"><button class="main" id="sm2">Mark as listed</button><button type="button" id="sq">Close</button></div></form></dialog>
 <dialog id="cd"><h2 id="ct"></h2><small id="cu"></small><div id="cg2" role="group" aria-label="Grade"></div><div class="big" id="cv" style="font-size:3rem"></div><small id="cw"></small>
 <div class="seg" role="group" aria-label="Time range"><button type="button" data-d="30">30 days</button><button type="button" data-d="90">90 days</button><button type="button" data-d="366">1 year</button></div>
 <div class="key" id="ck"></div><div id="cr" role="status"></div><svg id="plot" role="img" tabindex="0" aria-label="Sale prices over time. Use the left and right arrow keys to hear each sale."></svg><div id="gow" hidden><div class="nm">Look up more sales</div><div class="acts" id="go" style="margin-top:8px"></div></div><div id="cn2"></div><div id="cp"></div>

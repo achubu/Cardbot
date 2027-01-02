@@ -114,6 +114,30 @@ function pop(c){const p=(extra.get(c.id)||{}).pop;if(!p)return null;
 const cpLine=c=>c.grader+' pop: '+c.cp.at.toLocaleString()+' at '+gradeName(c)+', '+c.cp.hi.toLocaleString()+' higher, '+c.cp.t.toLocaleString()+' graded';
 const psaLine=c=>'PSA pop: '+c.psa.at.toLocaleString()+' at '+c.grade+', '+c.psa.hi.toLocaleString()+' higher';
 
+/* ---- help with an eBay listing ---- */
+/* Graders leave the game out of many set names, and buyers search for it. */
+function game(c){const no=String(c.number||'').toUpperCase(),t=flat([c.set,c.name,c.variety].join(' ')),y=+c.year;
+  for(const[r,g]of[[/harry ?potter/,'Harry Potter'],[/one ?piece/,'One Piece'],[/gundam/,'Gundam'],[/fusion ?world/,'Dragon Ball Fusion World'],[/dragon ?ball/,'Dragon Ball'],[/lorcana/,'Disney Lorcana'],[/riftbound/,'Riftbound'],[/union ?arena/,'Union Arena'],[/palworld/,'Palworld'],[/pokemon/,'Pokemon'],[/panini|topps|donruss|bowman/,'']])if(r.test(t))return g;
+  if(/^(FB|FS|FP|SB)\d*-\d/.test(no))return'Dragon Ball Fusion World';if(/^(GD\d|EXBP)/.test(no))return'Gundam';if(/^(OP|EB|PRB)\d+-\d/.test(no)||/luffy|nami|zoro/.test(t))return'One Piece';
+  if(y>=2001&&y<=2003&&/\/(116|80|140)$/.test(no))return'Harry Potter';return /\/(102|64|62|82|132|130|105|111|75|165)$/.test(no)||y&&y<2004?'Pokemon':''}
+/* eBay allows 80 characters. What buyers search for goes in first, the set name only if it fits. */
+function title(c){const g=game(c),has=(a,b)=>tok(b).every(t=>tok(a).includes(t)),grade=c.grader==='Raw'?'':c.grader+' '+(c.grade==='Authentic'?'Authentic':(c.pristine?'Pristine ':'')+c.grade),lang=c.lang&&c.lang!=='Other'&&c.lang!=='English'?c.lang:'';
+  const part={year:c.year,game:g&&has(c.name+' '+(c.variety||''),g)?'':g,name:c.name,no:c.number?'#'+String(c.number).replace(/^#/,''):'',variety:String(c.variety||'').replace(/,/g,''),lang,set:'',grade},order=['year','game','set','name','no','variety','lang','grade'],text=()=>order.map(k=>part[k]).filter(Boolean).join(' ').replace(/\s+/g,' ').trim();
+  const set=String(c.set||'').replace(new RegExp('^'+(g||'\\0')+'\\s*','i'),'');if(set&&!has(text(),set)){part.set=set;if(text().length>80)part.set=''}
+  /* The version is what buyers pay for, so it goes last of all. */
+  if(text().length>80&&/^Dragon Ball F/.test(part.game))part.game='DBS Fusion World';for(const k of['year','game'])if(text().length>80)part[k]='';return text()}
+let selling=null;
+const count=()=>{const n=$('st').value.length;$('sn').textContent=n+' of 80 characters';$('sn').className=n>80?'down':''};
+function sell(c){selling=c.id;$('sh').textContent='List '+c.name;$('st').value=title(c);count();$('sc').textContent='Copy title';$('sa').value=c.ask??'';$('se').textContent='';
+  const h=clean(c).good.slice(-5),v=h.map(r=>r[1]),near=nearby(c),say1=a=>a.length===1?usd(a[0]):usd(Math.min(...a))+' to '+usd(Math.max(...a));
+  $('sp').replaceChildren(...(v.length?[el('b',v.length===1?'Last sold for '+usd(v[0]):'Last '+v.length+' sold for '+say1(v)),el('span',(v.length>1?'Middle price '+usd(mid(v))+'. ':'')+'Newest: '+iso(h[h.length-1][0])+(v.length<3?'. Few sales, so treat this as a rough guide.':'.'))]:[el('b','No sales found in this grade')]),...(near.length&&v.length<3?[el('span','Other grades: '+near.slice(0,4).map(o=>o.g+' '+usd(o.v)).join(', '))]:[]));
+  $('sl').showModal()}
+$('st').oninput=count;
+$('sc').onclick=async()=>{try{await navigator.clipboard.writeText($('st').value);$('sc').textContent='Copied'}catch{$('st').select();$('sc').textContent='Press and hold to copy'}};
+$('sq').onclick=()=>$('sl').close();
+$('sf').onsubmit=async e=>{e.preventDefault();const t=$('sa').value.replace(/[$,\s]/g,''),n=parseFloat(t);if(t&&!(n>=0)){$('se').textContent='Enter the price as a number, such as 45.';return}
+  $('sm2').disabled=true;try{await db.doc('cards/'+selling).update({listed:true,...(t?{ask:n}:{})});$('sl').close();say('Marked as listed.')}catch{$('se').textContent='That was not saved. Try again.'}$('sm2').disabled=false};
+
 /* ---- list ---- */
 let show='';
 function draw(){
@@ -132,7 +156,7 @@ function draw(){
     m.append(el('div',c.name+(c.number?' #'+c.number.replace(/^#/,''):''),'nm'),el('small',[c.year,c.set,c.variety,c.pristine?'Pristine':'',c.lang!=='English'?c.lang:''].filter(Boolean).join(', ')));
     const hint=!x&&!c.pending&&find(c).length;m.append(el('small',c.pending?c.note||'Waiting for card details':x?x.why:hint?'Possible match, tap to check':c.grader==='Raw'?'Not graded':clean(c).left.length?'Sales found, but they look like other versions':'No recorded sales yet'));const nb=nearby(c),pp=pop(c);if(c.psa)m.append(el('small',psaLine(c)));if(c.cp&&!pp)m.append(el('small',cpLine(c)));if(pp)m.append(el('small',pp.line));if(onEbay(c))m.append(el('span','On eBay'+(c.ask!=null?', '+usd(c.ask):''),'tag'));else if(c.ask!=null)m.append(el('small','Asking '+usd(c.ask)));
     if(x&&c.paid!=null){const d=x.v-c.paid;v.append(el('small',usd(d,true),d>=0?'up':'down'))}
-    b.append(s,m,v);b.onclick=()=>open(c);const k=el('button',null,'chart');k.setAttribute('aria-label','Price chart for '+c.name);k.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v16h16M8 15l4-5 3 3 5-7"/></svg>';k.onclick=()=>chart(c);li.className='item'+(onEbay(c)?' gold':'');li.append(b,k);const go=jump(c);if(go)li.append(go);if(nb.length){const t=el('div',null,'gs');t.setAttribute('role','group');t.setAttribute('aria-label','Other grades of '+c.name);t.append(...nb.map(o=>tile(c,o)));li.append(t)}return li}));
+    b.append(s,m,v);b.onclick=()=>open(c);const k=el('button',null,'chart');k.setAttribute('aria-label','Price chart for '+c.name);k.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v16h16M8 15l4-5 3 3 5-7"/></svg>';k.onclick=()=>chart(c);li.className='item'+(onEbay(c)?' gold':'');li.append(b,k);const go=jump(c);if(go)li.append(go);if(!onEbay(c)&&!c.pending&&!/ cert \d+$/.test(c.name)){const b=el('button','List this card','jump sell');b.setAttribute('aria-label','List '+c.name+' on eBay');b.onclick=()=>sell(c);li.append(b)}if(nb.length){const t=el('div',null,'gs');t.setAttribute('role','group');t.setAttribute('aria-label','Other grades of '+c.name);t.append(...nb.map(o=>tile(c,o)));li.append(t)}return li}));
   if(cards.length&&!rows.length)$('list').append(el('li','No cards to show here.'));
 }
 
@@ -192,7 +216,7 @@ function sync(){if(synced||!loaded||!shop.length||!db)return;synced=true;const c
   for(const c of cards){if(!c.cert)continue;const m=listing(c.cert,c.grader),e=m&&m.sure&&m.x.g===c.grader&&owned(m.x);
     /* The same slab was scanned before its listing was known: keep one card. */
     if(e&&e.id!==c.id&&c.id.startsWith('cert-')&&(!e.cert||bare(e.cert)===bare(c.cert))){twins.push([c.id,e.id]);continue}
-    if(onEbay(c))continue;if(m&&m.sure&&m.x.g===c.grader&&m.x.id!==c.skip&&!owned(m.x))ch.push([c.id,{listed:true,url:itm(m.x),...(c.ask==null&&m.x.p?{ask:m.x.p}:{})}])}
+    if(onEbay(c)&&(link(c)||!c.listed))continue;if(m&&m.sure&&m.x.g===c.grader&&m.x.id!==c.skip&&!owned(m.x))ch.push([c.id,{listed:true,url:itm(m.x),...(c.ask==null&&m.x.p?{ask:m.x.p}:{})}])}
   if(twins.length)db.combine(twins).then(()=>say(twins.length===1?'1 scanned card was combined with its eBay listing.':twins.length+' scanned cards were combined with their eBay listings.'),()=>{synced=false});
   if(ch.length)db.patch('Mark cards found on eBay',ch).then(()=>say(ch.length===1?'1 card was found in your eBay shop and marked.':ch.length+' cards were found in your eBay shop and marked.'),()=>{synced=false})}
 
